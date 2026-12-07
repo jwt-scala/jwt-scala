@@ -23,7 +23,7 @@ object Versions {
 
   val zioJson = "0.7.44"
 
-  val argonaut = "6.3.10"
+  val argonaut = "6.3.14"
 }
 
 object Libs {
@@ -52,7 +52,7 @@ object Libs {
 
   val zioJson = "dev.zio" %% "zio-json" % Versions.zioJson
 
-  val argonaut = "io.argonaut" %% "argonaut" % Versions.argonaut
+  val argonaut = "io.github.argonaut-io" %% "argonaut" % Versions.argonaut
 
   val bouncyCastle = "org.bouncycastle" % "bcpkix-jdk18on" % Versions.bouncyCastle % Test
   val bouncyCastleTut = "org.bouncycastle" % "bcpkix-jdk18on" % Versions.bouncyCastle
