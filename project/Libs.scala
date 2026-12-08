@@ -21,7 +21,7 @@ object Versions {
 
   val upickle = "4.4.0"
 
-  val zioJson = "0.7.44"
+  val zioJson = "1.1.3"
 
   val argonaut = "6.3.10"
 }
