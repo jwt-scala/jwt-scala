@@ -29,13 +29,66 @@ class Jwt(override val clock: Clock) extends JwtCore[JwtHeader, JwtClaim] {
       case name: String => Some(JwtAlgorithm.fromString(name))
     }
 
-  private val extractIssuerRegex = "\"iss\" *: *\"([\\-a-zA-Z0-9_]*)\"".r
-  protected def extractIssuer(claim: String): Option[String] =
-    (extractIssuerRegex.findFirstMatchIn(claim)).map(_.group(1))
+  // Finds the first `"<key>": "<value>"` member and returns the start of the member and the
+  // bounds of the raw value. The value is scanned without a regex so that escape sequences such
+  // as \" or \/ are handled and long values cannot overflow the regex engine's stack.
+  private def findStringValue(json: String, key: Regex): Option[(Int, Int, Int)] =
+    key.findFirstMatchIn(json).flatMap { m =>
+      var i = m.end
+      while (i < json.length && json.charAt(i) != '"') {
+        i += (if (json.charAt(i) == '\\') 2 else 1)
+      }
+      if (i < json.length) Some((m.start, m.end, i)) else None
+    }
 
-  private val extractSubjectRegex = "\"sub\" *: *\"([\\-a-zA-Z0-9_]*)\"".r
+  private def extractString(claim: String, key: Regex): Option[String] =
+    findStringValue(claim, key).map(v => unescapeJson(claim.substring(v._2, v._3)))
+
+  private def clearString(json: String, key: Regex): String =
+    findStringValue(json, key).fold(json)(v => json.substring(0, v._1) + json.substring(v._3 + 1))
+
+  private def unescapeJson(value: String): String = {
+    val builder = new java.lang.StringBuilder(value.length)
+    var i = 0
+    while (i < value.length) {
+      val c = value.charAt(i)
+      if (c != '\\' || i + 1 == value.length) {
+        builder.append(c)
+        i += 1
+      } else if (value.charAt(i + 1) == 'u' && isHexEscape(value, i + 2)) {
+        builder.append(Integer.parseInt(value.substring(i + 2, i + 6), 16).toChar)
+        i += 6
+      } else {
+        val escaped = value.charAt(i + 1) match {
+          case 'b'   => '\b'
+          case 'f'   => '\f'
+          case 'n'   => '\n'
+          case 'r'   => '\r'
+          case 't'   => '\t'
+          case other => other
+        }
+        builder.append(escaped)
+        i += 2
+      }
+    }
+    builder.toString
+  }
+
+  private def isHexEscape(value: String, start: Int): Boolean = {
+    val end = start + 4
+    end <= value.length && value.substring(start, end).forall(isAsciiHexDigit)
+  }
+
+  private def isAsciiHexDigit(ch: Char): Boolean =
+    (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')
+
+  private val extractIssuerRegex = "\"iss\" *: *\"".r
+  protected def extractIssuer(claim: String): Option[String] =
+    extractString(claim, extractIssuerRegex)
+
+  private val extractSubjectRegex = "\"sub\" *: *\"".r
   protected def extractSubject(claim: String): Option[String] =
-    (extractSubjectRegex.findFirstMatchIn(claim)).map(_.group(1))
+    extractString(claim, extractSubjectRegex)
 
   private val extractExpirationRegex = "\"exp\" *: *([0-9]+)".r
   protected def extractExpiration(claim: String): Option[Long] =
@@ -49,9 +102,9 @@ class Jwt(override val clock: Clock) extends JwtCore[JwtHeader, JwtClaim] {
   protected def extractIssuedAt(claim: String): Option[Long] =
     (extractIssuedAtRegex.findFirstMatchIn(claim)).map(_.group(1)).map(_.toLong)
 
-  private val extractJwtIdRegex = "\"jti\" *: *\"([\\-a-zA-Z0-9_]*)\"".r
+  private val extractJwtIdRegex = "\"jti\" *: *\"".r
   protected def extractJwtId(claim: String): Option[String] =
-    (extractJwtIdRegex.findFirstMatchIn(claim)).map(_.group(1))
+    extractString(claim, extractJwtIdRegex)
 
   private val clearStartRegex = "\\{ *,".r
   protected def clearStart(json: String): String =
@@ -69,14 +122,14 @@ class Jwt(override val clock: Clock) extends JwtCore[JwtHeader, JwtClaim] {
     regex.replaceFirstIn(json, "")
 
   protected def clearAll(json: String): String = {
-    val dirtyJson = List(
-      extractIssuerRegex,
-      extractSubjectRegex,
-      extractExpirationRegex,
-      extractNotBeforeRegex,
-      extractIssuedAtRegex,
-      extractJwtIdRegex
-    ).foldLeft(json)(clearRegex)
+    val dirtyJson = List[String => String](
+      clearString(_, extractIssuerRegex),
+      clearString(_, extractSubjectRegex),
+      clearRegex(_, extractExpirationRegex),
+      clearRegex(_, extractNotBeforeRegex),
+      clearRegex(_, extractIssuedAtRegex),
+      clearString(_, extractJwtIdRegex)
+    ).foldLeft(json)((acc, clear) => clear(acc))
 
     clearStart(clearEnd(clearMiddle(dirtyJson)))
   }
