@@ -65,6 +65,32 @@ class JwtSpec extends munit.FunSuite with Fixture {
       case _ => fail("failed decoding token")
     }
   }
+
+  test("should decode escaped registered claims") {
+    val payload =
+      """{"iss":"https:\/\/issuer.example.com","sub":"say \"hi\"","jti":"a\\b","foo":"bar"}"""
+    Jwt.decode(validTimeJwt.encode(payload)) match {
+      case Success(jwt) =>
+        assertEquals(jwt.issuer, Option("https://issuer.example.com"))
+        assertEquals(jwt.subject, Option("say \"hi\""))
+        assertEquals(jwt.jwtId, Option("a\\b"))
+        assertEquals(jwt.content, """{"foo":"bar"}""")
+      case _ => fail("failed decoding token")
+    }
+  }
+
+  test("should decode unicode escapes and long escaped registered claims") {
+    val escapedQuotes = "\\\"" * 200000
+    val payload = "{\"iss\":\"" + escapedQuotes + "\",\"sub\":\"caf\\u00e9\"}"
+    Jwt.decode(validTimeJwt.encode(payload)) match {
+      case Success(jwt) =>
+        assertEquals(jwt.issuer, Option("\"" * 200000))
+        assertEquals(jwt.subject, Option("caf\u00e9"))
+        assertEquals(jwt.content, "{}")
+      case _ => fail("failed decoding token")
+    }
+  }
+
   test("should encode Hmac") {
     data.foreach { d => battleTestEncode(d, secretKey, validTimeJwt) }
   }
