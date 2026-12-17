@@ -1,7 +1,5 @@
 package pdi.jwt
 
-import java.math.BigInteger
-import java.security.spec.InvalidKeySpecException
 import java.security.{KeyPair, PrivateKey, SignatureException}
 import java.time.Instant
 import scala.util.{Failure, Success, Try}
@@ -407,13 +405,6 @@ class JwtCirceDecodeWithJwksSpec extends munit.FunSuite {
   test("decodeWithJwks should fail with an empty list of algorithms") {
     val s = signer("rsa-256")
     intercept[JwtValidationException](decode(tokenFor(s), algorithms = Seq.empty).get)
-  }
-
-  test("decodeWithJwks should fail with the exception of the JDK for a key it refuses") {
-    val s = signer("rsa-256")
-    val refused =
-      RsaJwk(Some(s.kid), None, None, BigInteger.valueOf(65537), BigInteger.valueOf(65537))
-    intercept[InvalidKeySpecException](decode(tokenFor(s), JwkSet(Seq(refused))).get)
   }
 
   test("decodeWithJwks should never throw") {

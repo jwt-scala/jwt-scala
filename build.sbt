@@ -2,12 +2,13 @@ import scala.sys.process.*
 
 import com.github.sbt.sbtghpages.GhpagesPlugin
 import com.jsuereth.sbtpgp.PgpKeys.*
+import com.typesafe.tools.mima.core.*
 import sbt.Keys.*
 import sbt.Tests.*
 import sbt.{given, *}
 
-val previousVersion = "9.4.0"
-val buildVersion = "9.4.1"
+// The last release that binary compatibility is checked against, see mimaReportBinaryIssues
+val previousVersion = "12.0.1"
 
 val scala213 = "2.13.18"
 val scala3 = "3.3.9"
@@ -22,6 +23,7 @@ crossScalaVersions := Seq(scala213, scala3)
 autoAPIMappings := true
 libraryDependencies ++= Seq(Libs.munit, Libs.munitScalacheck)
 testFrameworks += new TestFramework("munit.Framework")
+mimaPreviousArtifacts := Set(organization.value %% moduleName.value % previousVersion)
 mimaFailOnNoPrevious := false
 Test / aggregate := false
 Test / fork := true
@@ -207,7 +209,18 @@ lazy val core = crossProject(JSPlatform, JVMPlatform, NativePlatform)
 lazy val jsonCommon = crossProject(JSPlatform, JVMPlatform, NativePlatform)
   .crossType(CrossType.Pure)
   .in(file("json/common"))
-  .settings(name := "jwt-json-common")
+  .settings(
+    name := "jwt-json-common",
+    mimaBinaryIssueFilters ++= Seq(
+      // Deliberately abstract: every JSON backend must provide JWK formatting
+      ProblemFilters.exclude[ReversedMissingMethodProblem](
+        "pdi.jwt.JwtJsonCommon.formatJwk(pdi.jwt.Jwk,pdi.jwt.JwkFormatOptions)java.lang.String"
+      ),
+      ProblemFilters.exclude[ReversedMissingMethodProblem](
+        "pdi.jwt.JwtJsonCommon.formatJwkSet(pdi.jwt.JwkSet,pdi.jwt.JwkFormatOptions)java.lang.String"
+      )
+    )
+  )
   .jsSettings(commonJsSettings)
   .nativeSettings(commonNativeSettings)
   .dependsOn(core % "compile->compile;test->test")

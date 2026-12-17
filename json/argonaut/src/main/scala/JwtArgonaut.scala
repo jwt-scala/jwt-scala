@@ -29,6 +29,28 @@ trait JwtArgonautParser[H, C] extends JwtJsonCommon[Json, H, C] {
     JwtJsonCommon.readJwkSetKeys(keys.iterator.flatMap(_.obj))(readJwk)
   }
 
+  private def jwkJson(jwk: Jwk, options: JwkFormatOptions): Json = Json.jObjectFields(
+    jwk.jsonMembers(options.includePrivate).map {
+      case (name, JwkValue.Str(value))   => name -> Json.jString(value)
+      case (name, JwkValue.Strs(values)) => name -> Json.jArrayElements(values.map(Json.jString)*)
+    }*
+  )
+
+  private def render(json: Json, options: JwkFormatOptions): String =
+    json.pretty(
+      (if (options.prettyPrint) PrettyParams.spaces2 else PrettyParams.nospace)
+        .copy(preserveOrder = true)
+    )
+
+  def formatJwk(jwk: Jwk, options: JwkFormatOptions): String =
+    render(jwkJson(jwk, options), options)
+
+  def formatJwkSet(keys: JwkSet, options: JwkFormatOptions): String =
+    render(
+      Json.jObjectFields("keys" -> Json.jArrayElements(keys.keys.map(jwkJson(_, options))*)),
+      options
+    )
+
   private def readJwk(json: JsonObject): Jwk = Jwk.fromMembers(
     name => json(name).map(_.string.getOrElse(throw new JwtNonStringException(name))),
     name =>

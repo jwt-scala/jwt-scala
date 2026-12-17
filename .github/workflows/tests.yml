@@ -53,6 +53,9 @@ jobs:
           - coreJVM
           - coreJS
           - coreNative
+          - jsonCommonJVM
+          - jsonCommonJS
+          - jsonCommonNative
           - playJson
           - playFramework
           - circeJVM
@@ -61,6 +64,7 @@ jobs:
           - upickleJVM
           - upickleJS
           - upickleNative
+          - json4sCommon
           - json4sNative
           - json4sJackson
           - argonaut

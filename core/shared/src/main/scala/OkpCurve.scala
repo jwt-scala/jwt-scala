@@ -2,9 +2,8 @@ package pdi.jwt
 
 /** A curve usable in an `OKP` JWK (RFC 8037 section 2).
   *
-  * `Ed25519` and `Ed448` are supported. Turning a key on these curves into a JDK `PublicKey`, and
-  * verifying signatures with it, requires a JDK that provides the `EdDSA` `KeyFactory` (JDK 15+).
-  * The other `OKP` curves, such as `X25519` and `X448`, are not supported.
+  * `Ed25519` and `Ed448` are supported. The other `OKP` curves, such as `X25519` and `X448`, are
+  * not supported.
   */
 sealed trait OkpCurve {
 
@@ -16,6 +15,9 @@ sealed trait OkpCurve {
 
   /** The X.509 SubjectPublicKeyInfo prefix that precedes the raw public key. */
   private[jwt] def x509Header: Array[Byte]
+
+  /** The PKCS#8 PrivateKeyInfo prefix that precedes the raw private key. */
+  private[jwt] def pkcs8Header: Array[Byte] = OkpCurve.pkcs8Header(this)
 }
 
 object OkpCurve {
@@ -28,6 +30,11 @@ object OkpCurve {
     def name = "Ed448"
     def keyLength = 57
     private[jwt] def x509Header = hex("3043300506032b6571033a00")
+  }
+
+  private def pkcs8Header(curve: OkpCurve): Array[Byte] = curve match {
+    case Ed25519 => hex("302e020100300506032b657004220420")
+    case Ed448   => hex("3047020100300506032b6571043b0439")
   }
 
   def all(): Seq[OkpCurve] = Seq(Ed25519, Ed448)

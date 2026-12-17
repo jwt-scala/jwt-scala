@@ -22,6 +22,15 @@ trait JwtJson4sParser[H, C] extends JwtJson4sCommon[H, C] with JwtJson4sImplicit
   def parseJwk(json: String): Jwk = readJwk(jparse(json))
 
   def parseJwkSet(json: String): JwkSet = readJwkSet(jparse(json))
+
+  private def renderJwk(json: JObject, options: JwkFormatOptions): String =
+    if (options.prettyPrint) pretty(render(json)) else compact(render(json))
+
+  def formatJwk(jwk: Jwk, options: JwkFormatOptions): String =
+    renderJwk(jwkJson(jwk, options), options)
+
+  def formatJwkSet(keys: JwkSet, options: JwkFormatOptions): String =
+    renderJwk(jwkSetJson(keys, options), options)
 }
 
 object JwtJson4s extends JwtJson4s(Clock.systemUTC) {

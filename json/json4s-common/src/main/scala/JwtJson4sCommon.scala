@@ -73,6 +73,20 @@ trait JwtJson4sCommon[H, C] extends JwtJsonCommon[JObject, H, C] {
     )(readJwkObject)
   }
 
+  protected def jwkJson(jwk: Jwk, options: JwkFormatOptions): JObject = JObject(
+    jwk
+      .jsonMembers(options.includePrivate)
+      .map {
+        case (name, JwkValue.Str(value))   => name -> (JString(value): JValue)
+        case (name, JwkValue.Strs(values)) =>
+          name -> (JArray(values.map(JString(_)).toList): JValue)
+      }
+      .toList
+  )
+
+  protected def jwkSetJson(keys: JwkSet, options: JwkFormatOptions): JObject =
+    JObject("keys" -> JArray(keys.keys.map(jwkJson(_, options)).toList))
+
   private def readJwkObject(json: JObject): Jwk = Jwk.fromMembers(
     name =>
       json.obj.collectFirst { case (`name`, value) => value }.map {
