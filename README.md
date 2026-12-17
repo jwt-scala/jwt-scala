@@ -34,6 +34,7 @@ Check [ECDSA samples](https://jwt-scala.github.io/jwt-scala/jwt-core-jwt-ecdsa.h
 | ES384 | ECDSA using SHA-384 algorithm  |
 | ES512 | ECDSA using SHA-512 algorithm  |
 | EdDSA | EdDSA signature algorithms     |
+| ML-DSA-44, ML-DSA-65, ML-DSA-87 | ML-DSA post-quantum signature algorithms ([RFC 9964](https://www.rfc-editor.org/rfc/rfc9964)), requires a JDK providing ML-DSA (JDK 24+, or a backport) |
 
 ## Security concerns
 
