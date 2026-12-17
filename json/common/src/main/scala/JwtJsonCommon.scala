@@ -228,7 +228,7 @@ trait JwtJsonCommon[J, H, C] extends JwtCore[H, C] {
     * @throws pdi.jwt.exceptions.JwtNonStringException
     *   if a member is missing or is not a string, or `key_ops` is not an array of strings
     * @throws pdi.jwt.exceptions.JwtNonSupportedAlgorithm
-    *   if the key type is not `RSA`, `EC` or `OKP`
+    *   if the key type is not `RSA`, `EC`, `OKP` or `AKP` (ML-DSA)
     * @throws pdi.jwt.exceptions.JwtNonSupportedCurve
     *   if the curve is not supported
     * @throws java.lang.IllegalArgumentException
@@ -251,9 +251,9 @@ trait JwtJsonCommon[J, H, C] extends JwtCore[H, C] {
     * with the `kid`.
     *
     * The key must agree with the algorithm: `RS*` with an RSA key, `ES256`, `ES384` and `ES512`
-    * with an EC key on P-256, P-384 and P-521, `EdDSA` with an OKP key. It must not be meant for
-    * encryption, its `key_ops`, when present, must contain `verify`, and its `alg`, when present,
-    * must be the one of the header.
+    * with an EC key on P-256, P-384 and P-521, `EdDSA` with an OKP key, `ML-DSA-*` with the AKP key
+    * of the same algorithm. It must not be meant for encryption, its `key_ops`, when present, must
+    * contain `verify`, and its `alg`, when present, must be the one of the header.
     *
     * Fetching and caching the set is left to the caller.
     *

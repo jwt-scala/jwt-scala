@@ -251,6 +251,50 @@ abstract class JwtJsonCommonSpec[J] extends munit.FunSuite with JsonCommonFixtur
     assertEquals(jwk.thumbprint.base64Url, Ed25519Thumbprint)
   }
 
+  private def rejects[T <: Throwable](
+      body: => Any
+  )(implicit tag: scala.reflect.ClassTag[T]): Unit = {
+    val _ = intercept[T](body)
+  }
+
+  test("should parseJwk an AKP key and ignore its private member") {
+    val jwk = defaultJwt.parseJwk(
+      s"""{"kty":"AKP","alg":"ML-DSA-44","kid":"k","pub":"$AkpPub","priv":"$AkpPriv"}"""
+    )
+    jwk match {
+      case akp: AkpJwk =>
+        assertEquals(akp.signatureAlgorithm, JwtAlgorithm.MLDSA44)
+        assertEquals(akp.pub, AkpPub)
+        assertEquals(akp.keyId, Some("k"))
+        assert(!akp.toJson.contains("priv"))
+        assertEquals(defaultJwt.parseJwk(akp.toJson), akp)
+      case other => fail(s"Unexpected key: $other")
+    }
+    assertEquals(jwk.thumbprint.base64Url, AkpThumbprint)
+  }
+
+  test("should not parseJwk an AKP key that is not usable") {
+    Seq(
+      s"""{"kty":"AKP","alg":"ML-DSA-44","pub":"AAAA"}""",
+      s"""{"kty":"AKP","alg":"ML-DSA-65","pub":"$AkpPub"}"""
+    ).foreach(json => rejects[JwtValidationException](defaultJwt.parseJwk(json)))
+    rejects[JwtNonSupportedAlgorithm](
+      defaultJwt.parseJwk(s"""{"kty":"AKP","alg":"RS256","pub":"$AkpPub"}""")
+    )
+    assertEquals(
+      intercept[JwtNonStringException](
+        defaultJwt.parseJwk(s"""{"kty":"AKP","pub":"$AkpPub"}""")
+      ).key,
+      "alg"
+    )
+    assertEquals(
+      intercept[JwtNonStringException](
+        defaultJwt.parseJwk("""{"kty":"AKP","alg":"ML-DSA-44"}""")
+      ).key,
+      "pub"
+    )
+  }
+
   test("should parseJwk a key that was written by toJson") {
     val jwk = Jwk.fromPublicKey(
       JwtUtils.parsePublicKey(publicKeyRSA, JwtUtils.RSA),
@@ -366,6 +410,11 @@ object JwtJsonCommonSpec {
 
   val EcX = "MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4"
   val EcY = "4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM"
+
+  // A placeholder key of the right size (1312 bytes) and a seed (32 bytes): only parsing is tested.
+  val AkpPub = "A" * 1750
+  val AkpPriv = "A" * 43
+  val AkpThumbprint = "2CJAHa1baogysYbpTDvpCwkYgjufJNrkcgQy0gi_2fU"
 
   val Ed25519X = "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
   val Ed25519Thumbprint = "kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k"

@@ -11,9 +11,9 @@ import pdi.jwt.exceptions.*
 
 /** A public JSON Web Key as defined by [[https://www.rfc-editor.org/rfc/rfc7517 RFC 7517]].
   *
-  * Only the public parameters of `RSA`, `EC` and `OKP` keys are modelled. Private members such as
-  * `d`, `p`, `q`, `dp`, `dq`, `qi` or `oth` are ignored: they are never read when parsing and never
-  * written by `toJson`.
+  * Only the public parameters of `RSA`, `EC`, `OKP` and `AKP` keys are modelled. Private members
+  * such as `d`, `p`, `q`, `dp`, `dq`, `qi`, `oth` or `priv` are ignored: they are never read when
+  * parsing and never written by `toJson`.
   *
   * The certificate members `x5c`, `x5t`, `x5t#S256` and `x5u` are ignored too: no certificate chain
   * is read, validated or checked against the key, and they are never written by `toJson`.
@@ -75,7 +75,7 @@ object Jwk {
   /** Build a JWK from a JDK public key.
     *
     * @throws JwtNonSupportedAlgorithm
-    *   if the key is not an RSA, EC or Ed25519 / Ed448 key
+    *   if the key is not an RSA, EC, ML-DSA or Ed25519 / Ed448 key
     * @throws JwtNonSupportedCurve
     *   if the key is an EC key on a curve other than P-256, P-384 or P-521
     */
@@ -93,6 +93,14 @@ object Jwk {
         .of(ec.getParams)
         .getOrElse(throw new JwtNonSupportedCurve(ec.getParams.toString))
       EcJwk(keyId, use, algorithm, curve, ec.getW.getAffineX, ec.getW.getAffineY, keyOperations)
+    case mlDsa @ MlDsaKeyEncoding(mlDsaAlgorithm) =>
+      AkpJwk(
+        keyId,
+        use,
+        mlDsaAlgorithm,
+        JwtBase64.encodeString(MlDsaKeyEncoding.rawPublicKey(mlDsaAlgorithm, mlDsa.getEncoded)),
+        keyOperations
+      )
     case other =>
       val encoded = Option(other.getEncoded).getOrElse(Array.emptyByteArray)
       val curve = OkpCurve
@@ -165,6 +173,7 @@ object Jwk {
           JwtBase64.encodeString(JwtUtils.decodeFixed("x", required("x"), curve.keyLength)),
           keyOperations
         )
+      case "AKP" => AkpJwk.fromMembers(keyId, use, keyOperations, required)
       case other => throw new JwtNonSupportedAlgorithm(other)
     }
   }
@@ -399,4 +408,105 @@ final class OkpJwk private (
       case (JwtAlgorithm.Ed25519, OkpCurve.Ed25519) => true
       case _                                        => false
     }
+}
+
+object AkpJwk {
+  def apply(
+      keyId: Option[String],
+      use: Option[JwkUse],
+      signatureAlgorithm: JwtMLDSAAlgorithm,
+      pub: String,
+      keyOperations: Option[Set[String]] = None
+  ): AkpJwk = new AkpJwk(keyId, use, signatureAlgorithm, pub, keyOperations)
+
+  private[jwt] def algorithmOf(alg: String): JwtMLDSAAlgorithm =
+    JwtAlgorithm.fromString(alg) match {
+      case mlDsa: JwtMLDSAAlgorithm => mlDsa
+      case _                        => throw new JwtNonSupportedAlgorithm(alg)
+    }
+
+  private[jwt] def fromMembers(
+      keyId: Option[String],
+      use: Option[JwkUse],
+      keyOperations: Option[Set[String]],
+      required: String => String
+  ): AkpJwk = {
+    val algorithm = algorithmOf(required("alg"))
+    AkpJwk(
+      keyId,
+      use,
+      algorithm,
+      JwtBase64.encodeString(
+        JwtUtils.decodeFixed("pub", required("pub"), algorithm.publicKeyLength)
+      ),
+      keyOperations
+    )
+  }
+}
+
+/** An `AKP` JWK ([[https://www.rfc-editor.org/rfc/rfc9964 RFC 9964]]) holding an ML-DSA public key.
+  *
+  * The `priv` member of a JWK, when present, is ignored. Building the `publicKey` of such a key
+  * requires a JDK that provides the ML-DSA `KeyFactory`.
+  *
+  * @param signatureAlgorithm
+  *   the `alg` member, which is required for AKP keys
+  * @param pub
+  *   the `pub` member: the raw public key as unpadded base64url
+  * @throws JwtValidationException
+  *   if `pub` does not decode to `signatureAlgorithm.publicKeyLength` bytes
+  * @throws java.lang.IllegalArgumentException
+  *   if `pub` is not valid base64url
+  */
+final class AkpJwk private (
+    val keyId: Option[String],
+    val use: Option[JwkUse],
+    val signatureAlgorithm: JwtMLDSAAlgorithm,
+    val pub: String,
+    val keyOperations: Option[Set[String]]
+) extends Jwk {
+  JwtUtils.requireDecodedLength("pub", pub, signatureAlgorithm.publicKeyLength)
+
+  /** The `alg` member. */
+  def algorithm: Option[String] = Some(signatureAlgorithm.name)
+
+  def withKeyId(keyId: Option[String]): AkpJwk =
+    AkpJwk(keyId, use, signatureAlgorithm, pub, keyOperations)
+
+  def withUse(use: Option[JwkUse]): AkpJwk =
+    AkpJwk(keyId, use, signatureAlgorithm, pub, keyOperations)
+
+  def withKeyOperations(keyOperations: Option[Set[String]]): AkpJwk =
+    AkpJwk(keyId, use, signatureAlgorithm, pub, keyOperations)
+
+  override def equals(other: Any): Boolean = other match {
+    case that: AkpJwk =>
+      keyId == that.keyId && use == that.use && signatureAlgorithm == that.signatureAlgorithm &&
+      pub == that.pub && keyOperations == that.keyOperations
+    case _ => false
+  }
+
+  override def hashCode(): Int = (keyId, use, signatureAlgorithm, pub, keyOperations).hashCode()
+
+  override def toString: String =
+    s"AkpJwk($keyId,$use,${signatureAlgorithm.name},$pub,$keyOperations)"
+
+  /** The raw public key. A fresh array is returned on every call. */
+  def keyBytes: Array[Byte] = JwtBase64.decode(pub)
+
+  lazy val publicKey: PublicKey =
+    KeyFactory
+      .getInstance(signatureAlgorithm.fullName)
+      .generatePublic(new X509EncodedKeySpec(MlDsaKeyEncoding.spki(signatureAlgorithm, keyBytes)))
+
+  private[jwt] def keyType = "AKP"
+
+  private[jwt] def keyMembers = Seq("pub" -> pub)
+
+  /** RFC 9964 section 6: `alg`, `kty` and `pub`. */
+  override private[jwt] def thumbprintMembers =
+    Seq("alg" -> signatureAlgorithm.name, "kty" -> keyType, "pub" -> pub)
+
+  private[jwt] def isCompatibleWith(algorithm: JwtAsymmetricAlgorithm): Boolean =
+    algorithm == signatureAlgorithm
 }
