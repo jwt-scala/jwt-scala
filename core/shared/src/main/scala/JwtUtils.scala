@@ -3,7 +3,7 @@ package pdi.jwt
 import java.math.BigInteger
 import java.security.interfaces.RSAPublicKey
 import java.security.spec.{PKCS8EncodedKeySpec, RSAPublicKeySpec, X509EncodedKeySpec}
-import java.security.{KeyFactory, PrivateKey, PublicKey, Signature}
+import java.security.{KeyFactory, PrivateKey, PublicKey, Signature, SignatureException}
 import javax.crypto.spec.SecretKeySpec
 import javax.crypto.{Mac, SecretKey}
 
@@ -234,6 +234,7 @@ object JwtUtils {
       case algorithm: JwtECDSAAlgorithm =>
         transcodeSignatureToConcat(signer.sign, getSignatureByteArrayLength(algorithm))
       case _: JwtEdDSAAlgorithm => signer.sign
+      case _: JwtMLDSAAlgorithm => signer.sign
     }
   }
 
@@ -249,6 +250,7 @@ object JwtUtils {
       case algo: JwtRSAAlgorithm  => sign(data, parsePrivateKey(key, RSA), algo)
       case algo: JwtECDSAAlgorithm   => sign(data, parsePrivateKey(key, ECDSA), algo)
       case algo: JwtEdDSAAlgorithm   => sign(data, parsePrivateKey(key, EdDSA), algo)
+      case algo: JwtMLDSAAlgorithm   => sign(data, parsePrivateKey(key, algo.fullName), algo)
       case algo: JwtUnknownAlgorithm => throw new JwtNonSupportedAlgorithm(algo.fullName)
     }
 
@@ -284,6 +286,10 @@ object JwtUtils {
       case _: JwtRSAAlgorithm   => signer.verify(signature)
       case _: JwtECDSAAlgorithm => signer.verify(transcodeSignatureToDER(signature))
       case _: JwtEdDSAAlgorithm => signer.verify(signature)
+      // the JDK throws, instead of returning false, for a signature of the wrong length
+      case _: JwtMLDSAAlgorithm =>
+        try signer.verify(signature)
+        catch { case _: SignatureException => false }
     }
   }
 
@@ -299,9 +305,11 @@ object JwtUtils {
   ): Boolean = algorithm match {
     case algo: JwtHmacAlgorithm =>
       verify(data, signature, new SecretKeySpec(bytify(key), algo.fullName), algo)
-    case algo: JwtRSAAlgorithm     => verify(data, signature, parsePublicKey(key, RSA), algo)
-    case algo: JwtECDSAAlgorithm   => verify(data, signature, parsePublicKey(key, ECDSA), algo)
-    case algo: JwtEdDSAAlgorithm   => verify(data, signature, parsePublicKey(key, EdDSA), algo)
+    case algo: JwtRSAAlgorithm   => verify(data, signature, parsePublicKey(key, RSA), algo)
+    case algo: JwtECDSAAlgorithm => verify(data, signature, parsePublicKey(key, ECDSA), algo)
+    case algo: JwtEdDSAAlgorithm => verify(data, signature, parsePublicKey(key, EdDSA), algo)
+    case algo: JwtMLDSAAlgorithm =>
+      verify(data, signature, parsePublicKey(key, algo.fullName), algo)
     case algo: JwtUnknownAlgorithm => throw new JwtNonSupportedAlgorithm(algo.fullName)
   }
 

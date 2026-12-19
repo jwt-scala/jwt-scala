@@ -16,6 +16,13 @@ package algorithms {
   sealed trait JwtRSAAlgorithm extends JwtAsymmetricAlgorithm
   sealed trait JwtECDSAAlgorithm extends JwtAsymmetricAlgorithm
   sealed trait JwtEdDSAAlgorithm extends JwtAsymmetricAlgorithm
+
+  /** ML-DSA (FIPS 204) signature algorithms, as registered for JOSE by RFC 9964. They are pure
+    * ML-DSA with an empty context string. Requires a JDK providing ML-DSA (JDK 24+, or a backport
+    * to an earlier release).
+    */
+  sealed trait JwtMLDSAAlgorithm extends JwtAsymmetricAlgorithm
+
   final case class JwtUnknownAlgorithm(name: String) extends JwtAlgorithm {
     def fullName: String = name
   }
@@ -35,20 +42,23 @@ object JwtAlgorithm {
     */
   @nowarn("cat=deprecation")
   def fromString(algo: String): JwtAlgorithm = algo match {
-    case "HMD5"    => HMD5
-    case "HS224"   => HS224
-    case "HS256"   => HS256
-    case "HS384"   => HS384
-    case "HS512"   => HS512
-    case "RS256"   => RS256
-    case "RS384"   => RS384
-    case "RS512"   => RS512
-    case "ES256"   => ES256
-    case "ES384"   => ES384
-    case "ES512"   => ES512
-    case "EdDSA"   => EdDSA
-    case "Ed25519" => Ed25519
-    case other     => JwtUnknownAlgorithm(other)
+    case "HMD5"      => HMD5
+    case "HS224"     => HS224
+    case "HS256"     => HS256
+    case "HS384"     => HS384
+    case "HS512"     => HS512
+    case "RS256"     => RS256
+    case "RS384"     => RS384
+    case "RS512"     => RS512
+    case "ES256"     => ES256
+    case "ES384"     => ES384
+    case "ES512"     => ES512
+    case "EdDSA"     => EdDSA
+    case "Ed25519"   => Ed25519
+    case "ML-DSA-44" => MLDSA44
+    case "ML-DSA-65" => MLDSA65
+    case "ML-DSA-87" => MLDSA87
+    case other       => JwtUnknownAlgorithm(other)
     // Missing PS256 PS384 PS512
   }
 
@@ -67,7 +77,7 @@ object JwtAlgorithm {
 
   @nowarn("cat=deprecation")
   def allAsymmetric(): Seq[algorithms.JwtAsymmetricAlgorithm] =
-    Seq(RS256, RS384, RS512, ES256, ES384, ES512, EdDSA, Ed25519)
+    Seq(RS256, RS384, RS512, ES256, ES384, ES512, EdDSA, Ed25519, MLDSA44, MLDSA65, MLDSA87)
 
   def allRSA(): Seq[algorithms.JwtRSAAlgorithm] = Seq(RS256, RS384, RS512)
 
@@ -75,6 +85,9 @@ object JwtAlgorithm {
 
   @nowarn("cat=deprecation")
   def allEdDSA(): Seq[algorithms.JwtEdDSAAlgorithm] = Seq(EdDSA, Ed25519)
+
+  /** The ML-DSA algorithms of RFC 9964. */
+  def allMLDSA(): Seq[algorithms.JwtMLDSAAlgorithm] = Seq(MLDSA44, MLDSA65, MLDSA87)
 
   case object HMD5 extends algorithms.JwtHmacAlgorithm {
     def name = "HMD5"; def fullName = "HmacMD5"
@@ -115,5 +128,15 @@ object JwtAlgorithm {
   @deprecated("Ed25519 is not a standard Json Web Algorithm name. Use EdDSA instead.", "9.3.0")
   case object Ed25519 extends algorithms.JwtEdDSAAlgorithm {
     def name = "Ed25519"; def fullName = "Ed25519"
+  }
+
+  case object MLDSA44 extends algorithms.JwtMLDSAAlgorithm {
+    def name = "ML-DSA-44"; def fullName = "ML-DSA-44"
+  }
+  case object MLDSA65 extends algorithms.JwtMLDSAAlgorithm {
+    def name = "ML-DSA-65"; def fullName = "ML-DSA-65"
+  }
+  case object MLDSA87 extends algorithms.JwtMLDSAAlgorithm {
+    def name = "ML-DSA-87"; def fullName = "ML-DSA-87"
   }
 }

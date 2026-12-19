@@ -22,7 +22,7 @@ object Jwt extends Jwt(Clock.systemUTC) {
 }
 
 class Jwt(override val clock: Clock) extends JwtCore[JwtHeader, JwtClaim] {
-  private val extractAlgorithmRegex = "\"alg\" *: *\"([a-zA-Z0-9]+)\"".r
+  private val extractAlgorithmRegex = "\"alg\" *: *\"([a-zA-Z0-9-]+)\"".r
   protected def extractAlgorithm(header: String): Option[JwtAlgorithm] =
     (extractAlgorithmRegex.findFirstMatchIn(header)).map(_.group(1)).flatMap {
       case "none"       => None
