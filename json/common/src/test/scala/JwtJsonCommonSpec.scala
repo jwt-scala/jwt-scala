@@ -17,6 +17,8 @@ import pdi.jwt.exceptions.{
 abstract class JwtJsonCommonSpec[J] extends munit.FunSuite with JsonCommonFixture[J] {
   import JwtJsonCommonSpec.*
 
+  private def asymmetric(jwk: Jwk): AsymmetricJwk = jwk.asInstanceOf[AsymmetricJwk]
+
   protected def jwtJsonCommon(clock: Clock): JwtJsonUnderTest[J]
 
   protected def testEncoding: Boolean = true
@@ -257,8 +259,8 @@ abstract class JwtJsonCommonSpec[J] extends munit.FunSuite with JsonCommonFixtur
       defaultJwt.parseJwk(public + names.map(members).mkString + "}")
 
     // Complete: with and without the CRT members
-    assert(parse("d", "p", "q", "dp", "dq", "qi").privateKey.isDefined)
-    assert(parse("d").privateKey.isDefined)
+    assert(asymmetric(parse("d", "p", "q", "dp", "dq", "qi")).privateKey.isDefined)
+    assert(asymmetric(parse("d")).privateKey.isDefined)
     // The first missing member is the one reported
     assertEquals(intercept[JwtNonStringException](parse("d", "p")).key, "q")
     assertEquals(intercept[JwtNonStringException](parse("d", "q", "dp", "dq", "qi")).key, "p")
@@ -270,7 +272,7 @@ abstract class JwtJsonCommonSpec[J] extends munit.FunSuite with JsonCommonFixtur
 
   test("should parseJwk a key without a private member as having no private key") {
     val jwk = defaultJwt.parseJwk(s"""{"kty":"RSA","n":"$RsaModulus","e":"AQAB"}""")
-    assertEquals(jwk.privateKey, None)
+    assertEquals(asymmetric(jwk).privateKey, None)
   }
 
   test("should not parseJwk a private member that is not a string") {
@@ -476,7 +478,9 @@ abstract class JwtJsonCommonSpec[J] extends munit.FunSuite with JsonCommonFixtur
   }
 
   test("should not parseJwk a key type that is not supported") {
-    intercept[JwtNonSupportedAlgorithm](defaultJwt.parseJwk("""{"kty":"oct","k":"AAAA"}"""))
+    intercept[JwtNonSupportedAlgorithm](
+      defaultJwt.parseJwk("""{"kty":"not-a-key-type","pub":"AAAA"}""")
+    )
   }
 
   test("should not parseJwk a curve that is not supported") {
@@ -496,7 +500,7 @@ abstract class JwtJsonCommonSpec[J] extends munit.FunSuite with JsonCommonFixtur
   test("should parseJwkSet and skip the keys that are not usable") {
     val set = defaultJwt.parseJwkSet(s"""{"keys":[
       {"kty":"RSA","kid":"rsa-1","n":"$RsaModulus","e":"AQAB"},
-      {"kty":"oct","kid":"hmac","k":"c2VjcmV0"},
+      {"kty":"not-a-key-type","kid":"hmac","pub":"c2VjcmV0"},
       "a string",
       42,
       null,
@@ -517,7 +521,7 @@ abstract class JwtJsonCommonSpec[J] extends munit.FunSuite with JsonCommonFixtur
   test("should parseJwkSet with no usable keys") {
     Seq(
       """{"keys":[]}""",
-      """{"keys":[null,42,"a string",[],{}, {"kty":"oct","k":"c2VjcmV0"}]}"""
+      """{"keys":[null,42,"a string",[],{}, {"kty":"not-a-key-type","pub":"c2VjcmV0"}]}"""
     ).foreach { json => assertEquals(defaultJwt.parseJwkSet(json), JwkSet(Seq.empty)) }
   }
 
@@ -573,7 +577,7 @@ abstract class JwtJsonCommonSpec[J] extends munit.FunSuite with JsonCommonFixtur
       assert(!json.contains("\"d\""), json)
       assert(!json.contains("\"p\""), json)
       assertEquals(defaultJwt.parseJwk(json), defaultJwt.parseJwk(jwk.toJson))
-      assertEquals(defaultJwt.parseJwk(json).privateKey, None)
+      assertEquals(asymmetric(defaultJwt.parseJwk(json)).privateKey, None)
     }
   }
 
@@ -637,6 +641,68 @@ abstract class JwtJsonCommonSpec[J] extends munit.FunSuite with JsonCommonFixtur
   test("should formatJwkSet an empty set") {
     assertEquals(defaultJwt.parseJwkSet(defaultJwt.formatJwkSet(JwkSet(Nil))), JwkSet(Nil))
     assertEquals(defaultJwt.formatJwkSet(JwkSet(Nil), compact), """{"keys":[]}""")
+  }
+
+  private val OctSecret = "an-hmac-secret-0123456789"
+  private val OctK = JwtBase64.encodeString(OctSecret.getBytes("UTF-8"))
+
+  private def octetJwk(json: String): OctetJwk = defaultJwt.parseJwk(json).asInstanceOf[OctetJwk]
+
+  test("should parseJwk an oct key, whose secret key algorithm is the one of its alg") {
+    def keyAlgorithm(extra: String): String =
+      octetJwk(s"""{"kty":"oct","k":"$OctK"$extra}""").key.getAlgorithm
+    assertEquals(keyAlgorithm(""), "RAW")
+    assertEquals(keyAlgorithm(",\"alg\":\"\""), "RAW")
+    assertEquals(keyAlgorithm(""","alg":"HS256""""), "HmacSHA256")
+    assertEquals(keyAlgorithm(""","alg":"HS384""""), "HmacSHA384")
+    assertEquals(keyAlgorithm(""","alg":"HS512""""), "HmacSHA512")
+    assertEquals(keyAlgorithm(""","alg":"A128KW""""), "A128KW")
+    assertEquals(keyAlgorithm(""","alg":"RS256""""), "RS256")
+    val jwk = octetJwk(s"""{"kty":"oct","kid":"hmac-1","use":"sig","alg":"HS256","k":"$OctK"}""")
+    assertEquals(jwk.key.getEncoded.toSeq, OctSecret.getBytes("UTF-8").toSeq)
+    assertEquals(jwk.keyId, Some("hmac-1"))
+    assertEquals(jwk.use, Some(JwkUse.Signature))
+  }
+
+  test("should not parseJwk an oct key without a usable k") {
+    assertEquals(
+      intercept[JwtNonStringException](defaultJwt.parseJwk("""{"kty":"oct"}""")).key,
+      "k"
+    )
+    assertEquals(
+      intercept[JwtNonStringException](defaultJwt.parseJwk("""{"kty":"oct","k":1}""")).key,
+      "k"
+    )
+    val _ = intercept[JwtValidationException](defaultJwt.parseJwk("""{"kty":"oct","k":""}"""))
+  }
+
+  test("should formatJwk an oct key without its secret unless asked to") {
+    val jwk = octetJwk(s"""{"kty":"oct","kid":"hmac-1","alg":"HS256","k":"$OctK"}""")
+    assertEquals(
+      defaultJwt.formatJwk(jwk, compact),
+      """{"kty":"oct","kid":"hmac-1","alg":"HS256"}"""
+    )
+    assert(!defaultJwt.formatJwk(jwk).contains(OctK))
+    assertEquals(
+      defaultJwt.formatJwk(jwk, compact.withIncludePrivate(true)),
+      s"""{"kty":"oct","kid":"hmac-1","alg":"HS256","k":"$OctK"}"""
+    )
+    val pretty = defaultJwt.formatJwk(jwk, JwkFormatOptions.default.withIncludePrivate(true))
+    assert(pretty.contains("\n") && pretty.contains(OctK), pretty)
+    assertEquals(defaultJwt.parseJwk(pretty), jwk)
+    assertEquals(jwk.toJson, """{"kty":"oct","kid":"hmac-1","alg":"HS256"}""")
+  }
+
+  test("should formatJwkSet oct keys along with the other keys") {
+    val set = JwkSet(
+      privateJwks() :+ octetJwk(s"""{"kty":"oct","kid":"hmac-1","alg":"HS256","k":"$OctK"}""")
+    )
+    val withPrivate = defaultJwt.formatJwkSet(set, compact.withIncludePrivate(true))
+    assertEquals(defaultJwt.parseJwkSet(withPrivate), set)
+    val publicOnly = defaultJwt.formatJwkSet(set)
+    assert(!publicOnly.contains(OctK), publicOnly)
+    // Without its secret, an oct key cannot be read back, so the set drops it
+    assertEquals(defaultJwt.parseJwkSet(publicOnly).keys.size, 3)
   }
 
   test("should not parseJwkSet a document that has no keys array") {

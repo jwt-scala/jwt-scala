@@ -18,7 +18,16 @@ import java.security.spec.{
   RSAPrivateKeySpec,
   X509EncodedKeySpec
 }
-import java.security.{GeneralSecurityException, KeyFactory, PrivateKey, PublicKey, Signature}
+import java.security.{
+  GeneralSecurityException,
+  KeyFactory,
+  MessageDigest,
+  PrivateKey,
+  PublicKey,
+  Signature
+}
+import javax.crypto.SecretKey
+import javax.crypto.spec.SecretKeySpec
 import scala.annotation.nowarn
 import scala.util.{Success, Try}
 
@@ -27,13 +36,16 @@ import pdi.jwt.exceptions.*
 
 /** A JSON Web Key as defined by [[https://www.rfc-editor.org/rfc/rfc7517 RFC 7517]].
   *
-  * The `RSA`, `EC`, `OKP` and `AKP` key types are modelled. A key always has public parameters and
-  * may also hold a private key, see [[privateKey]]. For `RSA` keys, the private parameters `d`,
-  * `p`, `q`, `dp`, `dq` and `qi` are read and written; the `oth` member of multi-prime keys is
-  * ignored. For `AKP` keys the private parameter is the `priv` seed.
+  * The `RSA`, `EC`, `OKP` and `AKP` key types are modelled by [[AsymmetricJwk]], and the `oct` key
+  * type by [[SymmetricJwk]]. An asymmetric key always has public parameters and may also hold a
+  * private key, see [[AsymmetricJwk.privateKey]]. For `RSA` keys, the private parameters `d`, `p`,
+  * `q`, `dp`, `dq` and `qi` are read and written, and they must be all there or, for the CRT
+  * members, none; the `oth` member of multi-prime keys is ignored. For `AKP` keys the private
+  * parameter is the `priv` seed.
   *
-  * [[toJson]] only ever writes the public parameters. Use `formatJwk` of the JSON modules with
-  * [[JwkFormatOptions.withIncludePrivate]] to write the private ones.
+  * [[toJson]] only ever writes the public parameters, so nothing for a symmetric key but its
+  * metadata. Use `formatJwk` of the JSON modules with [[JwkFormatOptions.withIncludePrivate]] to
+  * write the private ones, and the secret of a symmetric key.
   *
   * The certificate members `x5c`, `x5t`, `x5t#S256` and `x5u` are ignored too: no certificate chain
   * is read, validated or checked against the key, and they are never written by `toJson`.
@@ -57,25 +69,34 @@ sealed trait Jwk {
   /** The `key_ops` member, `None` when absent. */
   def keyOperations: Option[Set[String]]
 
-  /** @throws java.security.spec.InvalidKeySpecException
+  /** The public key of this JWK.
+    *
+    * Only asymmetric keys have one, a symmetric key throws.
+    *
+    * @throws java.security.spec.InvalidKeySpecException
     *   if the JDK refuses the parameters as a key
     * @throws java.security.NoSuchAlgorithmException
     *   if the JDK has no key factory for this type of key
+    * @throws java.lang.UnsupportedOperationException
+    *   if this is a symmetric key
     */
+  @deprecated("Only asymmetric keys have a public key, use AsymmetricJwk.publicKey", "12.1.0")
   def publicKey: PublicKey
 
-  /** The private key of this JWK, `None` when it only holds public parameters.
+  /** The SHA-256 thumbprint of this key, see [[JwkThumbprint]].
     *
-    * Its type is narrowed by the subclasses.
+    * Beware that RFC 7638 has the thumbprint of a symmetric key be the hash of its secret. It gives
+    * away nothing about a strong secret, but anyone who has it can guess a weak one offline. Do not
+    * publish or log the thumbprint of such a key, nor use it as its `kid`.
     */
-  def privateKey: Option[PrivateKey]
-
-  /** The SHA-256 thumbprint of this key, see [[JwkThumbprint]]. */
   def thumbprint: JwkThumbprint = JwkThumbprint.sha256(this)
 
   /** This key as a JSON object, with its public parameters only: `kty`, then `kid`, `use`, `alg`
     * and `key_ops` when present, then the parameters of the key type. The private key, if any, is
     * never written. See `formatJwk` of the JSON modules to write it.
+    *
+    * As the secret of a symmetric key is not written, nor is its `k` member, which `parseJwk`
+    * requires: that key can not be read back from this JSON.
     */
   def toJson: String = JwtUtils.hashToJson(
     jsonMembers(includePrivate = false).map {
@@ -104,7 +125,9 @@ sealed trait Jwk {
   /** The key parameters, as JSON string members in `toJson` order. */
   private[jwt] def keyMembers: Seq[(String, String)]
 
-  /** The private parameters, as JSON string members. Empty without a private key. */
+  /** The private parameters, as JSON string members. Empty without a private key. For a symmetric
+    * key, this is its secret.
+    */
   private[jwt] def privateMembers: Seq[(String, String)]
 
   /** The members of the RFC 7638 canonical form, in lexicographic order. */
@@ -112,19 +135,37 @@ sealed trait Jwk {
     (("kty" -> keyType) +: keyMembers).sortBy(_._1)
 
   /** Whether a token signed with this algorithm can be verified with this key. */
-  private[jwt] def isCompatibleWith(algorithm: JwtAsymmetricAlgorithm): Boolean
+  private[jwt] def isCompatibleWith(algorithm: JwtAlgorithm): Boolean
 }
 
-/** The value of a member of the JSON form of a key, which JSON modules turn into their own
-  * representation.
+/** A JWK of the `RSA`, `EC` or `OKP` key type, which has a public key and may have a private key.
   */
-sealed private[jwt] trait JwkValue
-private[jwt] object JwkValue {
-  final case class Str(value: String) extends JwkValue
-  final case class Strs(values: Seq[String]) extends JwkValue
+sealed trait AsymmetricJwk extends Jwk {
+
+  /** The public key of this JWK.
+    *
+    * @throws java.security.spec.InvalidKeySpecException
+    *   if the JDK refuses the parameters as a key
+    * @throws java.security.NoSuchAlgorithmException
+    *   if the JDK has no key factory for this type of key
+    */
+  override def publicKey: PublicKey
+
+  /** The private key of this JWK, `None` when it only holds public parameters.
+    *
+    * Its type is narrowed by the subclasses. For `AKP` keys, the JDK key is made when the key is
+    * created, but a failure to do so only surfaces when accessing it, as the ML-DSA `KeyFactory` is
+    * only in JDK 24+.
+    *
+    * @throws java.security.spec.InvalidKeySpecException
+    *   if the JDK refuses the parameters as a key
+    * @throws java.security.NoSuchAlgorithmException
+    *   if the JDK has no key factory for this type of key
+    */
+  def privateKey: Option[PrivateKey]
 }
 
-object Jwk {
+object AsymmetricJwk {
 
   /** Build a JWK from a JDK public key.
     *
@@ -139,7 +180,7 @@ object Jwk {
       use: Option[JwkUse] = None,
       algorithm: Option[String] = None,
       keyOperations: Option[Set[String]] = None
-  ): Jwk = key match {
+  ): AsymmetricJwk = key match {
     case rsa: RSAPublicKey =>
       RsaJwk(keyId, use, algorithm, rsa.getModulus, rsa.getPublicExponent, keyOperations)
     case ec: ECPublicKey =>
@@ -174,6 +215,62 @@ object Jwk {
         keyOperations
       )
   }
+}
+
+/** A JWK of the `oct` key type, which holds a secret key. Its secret is a private member: it is
+  * written by `formatJwk` of the JSON modules when asked for, never by [[toJson]].
+  */
+sealed trait SymmetricJwk extends Jwk {
+
+  /** The secret key. */
+  def key: SecretKey
+
+  /** @throws java.lang.UnsupportedOperationException
+    *   always, as a symmetric key has no public key
+    */
+  override def publicKey: PublicKey =
+    throw new UnsupportedOperationException("A symmetric key has no public key.")
+}
+
+/** The value of a member of the JSON form of a key, which JSON modules turn into their own
+  * representation.
+  */
+sealed private[jwt] trait JwkValue
+private[jwt] object JwkValue {
+  final case class Str(value: String) extends JwkValue
+  final case class Strs(values: Seq[String]) extends JwkValue
+}
+
+object Jwk {
+
+  /** Build a JWK from a JDK public key, see [[AsymmetricJwk.fromPublicKey]], which returns a more
+    * specific type.
+    *
+    * @throws JwtNonSupportedAlgorithm
+    *   if the key is not an RSA, EC or Ed25519 / Ed448 key
+    * @throws JwtNonSupportedCurve
+    *   if the key is an EC key on a curve other than P-256, P-384 or P-521
+    */
+  def fromPublicKey(
+      key: PublicKey,
+      keyId: Option[String] = None,
+      use: Option[JwkUse] = None,
+      algorithm: Option[String] = None,
+      keyOperations: Option[Set[String]] = None
+  ): Jwk = AsymmetricJwk.fromPublicKey(key, keyId, use, algorithm, keyOperations)
+
+  /** Build a JWK from a JDK secret key.
+    *
+    * @throws JwtValidationException
+    *   if the key has no encoded form, or it is empty
+    */
+  def fromSecretKey(
+      key: SecretKey,
+      keyId: Option[String] = None,
+      use: Option[JwkUse] = None,
+      algorithm: Option[String] = None,
+      keyOperations: Option[Set[String]] = None
+  ): SymmetricJwk = OctetJwk(keyId, use, algorithm, key, keyOperations)
 
   /** Build a JWK from its members, which JSON modules read from their own representation.
     *
@@ -196,6 +293,7 @@ object Jwk {
     requiredMember(member, "kty") match {
       case "RSA" => RsaJwk.fromMembers(keyId, use, algorithm, keyOperations, member)
       case "EC"  => EcJwk.fromMembers(keyId, use, algorithm, keyOperations, member)
+      case "oct" => OctetJwk.fromMembers(keyId, use, algorithm, keyOperations, member)
       case "OKP" =>
         val crv = requiredMember(member, "crv")
         val curve = OkpCurve.fromName(crv).getOrElse(throw new JwtNonSupportedCurve(crv))
@@ -352,7 +450,7 @@ final class RsaJwk private (
     val publicKey: RSAPublicKey,
     val keyOperations: Option[Set[String]],
     val privateKey: Option[RSAPrivateKey]
-) extends Jwk {
+) extends AsymmetricJwk {
 
   def modulus: BigInteger = publicKey.getModulus
 
@@ -417,7 +515,7 @@ final class RsaJwk private (
     case key => Seq("d" -> JwtUtils.encodeUInt(key.getPrivateExponent))
   }
 
-  private[jwt] def isCompatibleWith(algorithm: JwtAsymmetricAlgorithm): Boolean =
+  private[jwt] def isCompatibleWith(algorithm: JwtAlgorithm): Boolean =
     algorithm.isInstanceOf[JwtRSAAlgorithm]
 }
 
@@ -529,7 +627,7 @@ final class EcJwk private (
     val publicKey: ECPublicKey,
     val keyOperations: Option[Set[String]],
     val privateKey: Option[ECPrivateKey]
-) extends Jwk {
+) extends AsymmetricJwk {
 
   def curve: EcCurve = EcCurve
     .of(publicKey.getParams)
@@ -589,7 +687,7 @@ final class EcJwk private (
   private[jwt] def privateMembers: Seq[(String, String)] =
     privateKey.toSeq.map(key => "d" -> JwtUtils.encodeFixed(key.getS, curve.coordinateLength))
 
-  private[jwt] def isCompatibleWith(algorithm: JwtAsymmetricAlgorithm): Boolean =
+  private[jwt] def isCompatibleWith(algorithm: JwtAlgorithm): Boolean =
     (algorithm, curve) match {
       case (JwtAlgorithm.ES256, EcCurve.P256) => true
       case (JwtAlgorithm.ES384, EcCurve.P384) => true
@@ -691,7 +789,7 @@ final class OkpJwk private (
     val keyOperations: Option[Set[String]],
     val publicKey: PublicKey,
     val privateKey: Option[PrivateKey]
-) extends Jwk {
+) extends AsymmetricJwk {
 
   def withKeyId(keyId: Option[String]): OkpJwk =
     new OkpJwk(keyId, use, algorithm, curve, x, keyOperations, publicKey, privateKey)
@@ -741,7 +839,7 @@ final class OkpJwk private (
     privateKey.toSeq.map(key => "d" -> OkpJwk.rawPrivateKey(curve, key))
 
   @nowarn("cat=deprecation")
-  private[jwt] def isCompatibleWith(algorithm: JwtAsymmetricAlgorithm): Boolean =
+  private[jwt] def isCompatibleWith(algorithm: JwtAlgorithm): Boolean =
     (algorithm, curve) match {
       case (JwtAlgorithm.EdDSA, _)                  => true
       case (JwtAlgorithm.Ed25519, OkpCurve.Ed25519) => true
@@ -876,7 +974,7 @@ final class AkpJwk private (
     val pub: String,
     val keyOperations: Option[Set[String]],
     keys: Try[(PublicKey, Option[PrivateKey])]
-) extends Jwk {
+) extends AsymmetricJwk {
 
   /** The `alg` member. */
   def algorithm: Option[String] = Some(signatureAlgorithm.name)
@@ -951,6 +1049,111 @@ final class AkpJwk private (
   override private[jwt] def thumbprintMembers =
     Seq("alg" -> signatureAlgorithm.name, "kty" -> keyType, "pub" -> pub)
 
-  private[jwt] def isCompatibleWith(algorithm: JwtAsymmetricAlgorithm): Boolean =
+  private[jwt] def isCompatibleWith(algorithm: JwtAlgorithm): Boolean =
     algorithm == signatureAlgorithm
+}
+
+object OctetJwk {
+
+  /** @throws JwtValidationException
+    *   if the key has no encoded form, or it is empty
+    */
+  def apply(
+      keyId: Option[String],
+      use: Option[JwkUse],
+      algorithm: Option[String],
+      key: SecretKey,
+      keyOperations: Option[Set[String]] = None
+  ): OctetJwk = {
+    if (Option(key.getEncoded).forall(_.isEmpty))
+      throw new JwtValidationException("The secret key has no encoded form or is empty.")
+    new OctetJwk(keyId, use, algorithm, key, keyOperations)
+  }
+
+  /** Build a key from its `k` member.
+    *
+    * The `alg` member, when present, gives the algorithm of the `SecretKeySpec`: the JCA name of
+    * the HMAC algorithm if it is one, e.g. `HmacSHA256` for `HS256`, and otherwise the member as it
+    * is. Without it, the algorithm is `RAW`, which the HMAC of SunJCE accepts, but other providers
+    * may not.
+    *
+    * @throws JwtValidationException
+    *   if `k` is empty
+    */
+  private[jwt] def fromMembers(
+      keyId: Option[String],
+      use: Option[JwkUse],
+      algorithm: Option[String],
+      keyOperations: Option[Set[String]],
+      member: String => Option[String]
+  ): OctetJwk = {
+    val bytes = JwtUtils.decodeBytes("k", Jwk.requiredMember(member, "k"))
+    val keyAlgorithm = algorithm.filter(_.nonEmpty).fold("RAW") { alg =>
+      Try(JwtAlgorithm.fromString(alg)).toOption
+        .collect { case hmac: JwtHmacAlgorithm => hmac.fullName }
+        .getOrElse(alg)
+    }
+    new OctetJwk(keyId, use, algorithm, new SecretKeySpec(bytes, keyAlgorithm), keyOperations)
+  }
+}
+
+/** An `oct` JWK (RFC 7518 section 6.4) holding a secret key, such as the one of an HMAC.
+  *
+  * The secret, the `k` member, is never written by `toJson` nor by `toString`, so the output of
+  * `toJson` cannot be read back as a key.
+  *
+  * The thumbprint of this key is the hash of its secret, see [[Jwk.thumbprint]].
+  *
+  * The length of the secret is not checked. RFC 7518 section 3.2 requires a key to be at least as
+  * long as the output of the hash of the HMAC algorithm that it is used with, it is up to the
+  * caller to follow that.
+  */
+final class OctetJwk private (
+    val keyId: Option[String],
+    val use: Option[JwkUse],
+    val algorithm: Option[String],
+    val key: SecretKey,
+    val keyOperations: Option[Set[String]]
+) extends SymmetricJwk {
+
+  def withKeyId(keyId: Option[String]): OctetJwk =
+    new OctetJwk(keyId, use, algorithm, key, keyOperations)
+
+  def withUse(use: Option[JwkUse]): OctetJwk =
+    new OctetJwk(keyId, use, algorithm, key, keyOperations)
+
+  def withAlgorithm(algorithm: Option[String]): OctetJwk =
+    new OctetJwk(keyId, use, algorithm, key, keyOperations)
+
+  def withKeyOperations(keyOperations: Option[Set[String]]): OctetJwk =
+    new OctetJwk(keyId, use, algorithm, key, keyOperations)
+
+  override def equals(other: Any): Boolean = other match {
+    case that: OctetJwk =>
+      keyId == that.keyId && use == that.use && algorithm == that.algorithm &&
+      keyOperations == that.keyOperations && MessageDigest.isEqual(secret, that.secret)
+    case _ => false
+  }
+
+  override def hashCode(): Int =
+    (keyId, use, algorithm, keyOperations, java.util.Arrays.hashCode(secret)).hashCode()
+
+  override def toString: String = s"OctetJwk($keyId,$use,$algorithm,$keyOperations)"
+
+  private def secret: Array[Byte] = key.getEncoded
+
+  private[jwt] def keyType = "oct"
+
+  private[jwt] def keyMembers = Nil
+
+  private[jwt] def privateMembers: Seq[(String, String)] = Seq(
+    "k" -> JwtBase64.encodeString(secret)
+  )
+
+  // The secret is a required member of the canonical form
+  override private[jwt] def thumbprintMembers: Seq[(String, String)] =
+    privateMembers :+ ("kty" -> keyType)
+
+  private[jwt] def isCompatibleWith(algorithm: JwtAlgorithm): Boolean =
+    algorithm.isInstanceOf[JwtHmacAlgorithm]
 }

@@ -30,7 +30,7 @@ class JwkApiEvolutionSpec extends munit.FunSuite {
     }
   }
 
-  private def metadataTests[A <: Jwk](name: String, original: () => A)(
+  private def metadataTests[A <: AsymmetricJwk](name: String, original: () => A)(
       withKeyId: (A, Option[String]) => A,
       withUse: (A, Option[JwkUse]) => A,
       withAlgorithm: (A, Option[String]) => A,

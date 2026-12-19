@@ -219,17 +219,22 @@ trait JwtJsonCommon[J, H, C] extends JwtCore[H, C] {
   def decodeJson(token: String, key: PublicKey): Try[J] =
     decodeJson(token, key, JwtOptions.DEFAULT)
 
-  /** Parse a JWK. Private members such as `d`, `p` or `q` are read into the `privateKey` of the key
-    * when `d` is present. If the document is not valid JSON, the parse error of the JSON library is
-    * let through.
+  /** Parse a JWK of the `RSA`, `EC`, `OKP`, `AKP` (ML-DSA) or `oct` key type. Private members such
+    * as `d`, `p` or `q` are read into the `privateKey` of the key when `d` is present, and the `k`
+    * member of an `oct` key is its secret key. If the document is not valid JSON, the parse error
+    * of the JSON library is let through.
+    *
+    * Parsing the output of `Jwk.toJson` does not work for an `oct` key, as it has no `k`.
     *
     * @throws pdi.jwt.exceptions.JwtValidationException
-    *   if the document is not a JSON object, or a key parameter is empty, has the wrong length or
-    *   is a point that is not on the curve
+    *   if the document is not a JSON object, or a key parameter, such as the `k` of an `oct` key,
+    *   is empty, has the wrong length or is a point that is not on the curve, or the private key is
+    *   not the one of the public key
     * @throws pdi.jwt.exceptions.JwtNonStringException
-    *   if a member is missing or is not a string, or `key_ops` is not an array of strings
+    *   if a member, such as the `k` of an `oct` key, is missing or is not a string, if the private
+    *   members of an `RSA` key are partial, or `key_ops` is not an array of strings
     * @throws pdi.jwt.exceptions.JwtNonSupportedAlgorithm
-    *   if the key type is not `RSA`, `EC`, `OKP` or `AKP` (ML-DSA)
+    *   if the key type is not `RSA`, `EC`, `OKP`, `AKP` (ML-DSA) or `oct`
     * @throws pdi.jwt.exceptions.JwtNonSupportedCurve
     *   if the curve is not supported
     * @throws java.lang.IllegalArgumentException
@@ -237,8 +242,9 @@ trait JwtJsonCommon[J, H, C] extends JwtCore[H, C] {
     */
   def parseJwk(json: String): Jwk
 
-  /** Parse a JWK Set. As per RFC 7517 section 5, keys that are not usable are skipped. If the
-    * document is not valid JSON, the parse error of the JSON library is let through.
+  /** Parse a JWK Set. As per RFC 7517 section 5, keys that are not usable are skipped, such as an
+    * `oct` key without its `k`, which the output of `JwkSet.toJson` does not have. If the document
+    * is not valid JSON, the parse error of the JSON library is let through.
     *
     * @throws pdi.jwt.exceptions.JwtValidationException
     *   if the document has no `keys` array
@@ -274,8 +280,10 @@ trait JwtJsonCommon[J, H, C] extends JwtCore[H, C] {
     *
     * The key must agree with the algorithm: `RS*` with an RSA key, `ES256`, `ES384` and `ES512`
     * with an EC key on P-256, P-384 and P-521, `EdDSA` with an OKP key, `ML-DSA-*` with the AKP key
-    * of the same algorithm. It must not be meant for encryption, its `key_ops`, when present, must
-    * contain `verify`, and its `alg`, when present, must be the one of the header.
+    * of the same algorithm, `HS*` with an `oct` key. The token is then verified with the public key
+    * of an asymmetric key, or the secret key of a symmetric one. It must not be meant for
+    * encryption, its `key_ops`, when present, must contain `verify`, and its `alg`, when present,
+    * must be the one of the header.
     *
     * Fetching and caching the set is left to the caller.
     *
@@ -290,9 +298,9 @@ trait JwtJsonCommon[J, H, C] extends JwtCore[H, C] {
     * @param token
     *   a JSON Web Token as a Base64 url-safe encoded String
     * @param keys
-    *   the public keys the token can be signed with
+    *   the keys the token can be signed with
     * @param algorithms
-    *   a list of possible algorithms that the token can use. See
+    *   a list of possible algorithms that the token can use, asymmetric and HMAC ones. See
     *   [[https://jwt-scala.github.io/jwt-scala/#security-concerns Security concerns]] for more
     *   infos.
     * @param options
@@ -301,25 +309,39 @@ trait JwtJsonCommon[J, H, C] extends JwtCore[H, C] {
   def decodeWithJwks(
       token: String,
       keys: JwkSet,
-      algorithms: Seq[JwtAsymmetricAlgorithm],
+      algorithms: Seq[JwtAlgorithm],
       options: JwtOptions
   ): Try[C] =
-    Try(selectJwk(token, keys, algorithms))
-      .flatMap(jwk => decode(token, jwk.publicKey, algorithms, options))
+    Try(selectJwk(token, keys, algorithms)).flatMap {
+      case jwk: AsymmetricJwk =>
+        decode(
+          token,
+          jwk.publicKey,
+          algorithms.collect { case algorithm: JwtAsymmetricAlgorithm => algorithm },
+          options
+        )
+      case jwk: SymmetricJwk =>
+        decode(
+          token,
+          jwk.key,
+          algorithms.collect { case algorithm: JwtHmacAlgorithm => algorithm },
+          options
+        )
+    }
 
-  def decodeWithJwks(token: String, keys: JwkSet, algorithms: Seq[JwtAsymmetricAlgorithm]): Try[C] =
+  def decodeWithJwks(token: String, keys: JwkSet, algorithms: Seq[JwtAlgorithm]): Try[C] =
     decodeWithJwks(token, keys, algorithms, JwtOptions.DEFAULT)
 
   private def selectJwk(
       token: String,
       keys: JwkSet,
-      algorithms: Seq[JwtAsymmetricAlgorithm]
+      algorithms: Seq[JwtAlgorithm]
   ): Jwk = {
     val header = tokenHeader(token)
     val algorithm = extractAlgorithm(header) match {
-      case None => throw new JwtEmptyAlgorithmException()
-      case Some(algo: JwtAsymmetricAlgorithm) if algorithms.contains(algo) => algo
-      case Some(_)                                                         =>
+      case None                                    => throw new JwtEmptyAlgorithmException()
+      case Some(algo) if algorithms.contains(algo) => algo
+      case Some(_)                                 =>
         throw new JwtValidationException("Invalid signature for this token or wrong algorithm.")
     }
     val keyId = extractKeyId(header).getOrElse(
@@ -332,7 +354,7 @@ trait JwtJsonCommon[J, H, C] extends JwtCore[H, C] {
       .getOrElse(throw new JwtValidationException(unusableReason(candidates.head, algorithm).get))
   }
 
-  private def unusableReason(jwk: Jwk, algorithm: JwtAsymmetricAlgorithm): Option[String] =
+  private def unusableReason(jwk: Jwk, algorithm: JwtAlgorithm): Option[String] =
     if (!jwk.isCompatibleWith(algorithm))
       Some("The type or curve of the key doesn't match the algorithm.")
     else if (jwk.use.contains(JwkUse.Encryption))
