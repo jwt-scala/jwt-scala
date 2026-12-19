@@ -27,5 +27,10 @@ final class JwkSet private (val keys: Seq[Jwk]) {
     */
   def findAll(keyId: String): List[Jwk] = keys.filter(_.keyId.contains(keyId)).toList
 
+  /** This set as a JSON object, with the public parameters of its keys only, see [[Jwk.toJson]].
+    *
+    * A symmetric key is written without its secret, so it is skipped when parsing the output. Use
+    * `formatJwkSet` of the JSON modules with [[JwkFormatOptions.withIncludePrivate]] to keep it.
+    */
   def toJson: String = "{\"keys\":" + keys.map(_.toJson).mkString("[", ",", "]") + "}"
 }

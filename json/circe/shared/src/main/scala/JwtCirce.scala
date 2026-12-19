@@ -33,6 +33,22 @@ trait JwtCirceParser[H, C] extends JwtJsonCommon[Json, H, C] {
     JwtJsonCommon.readJwkSetKeys(keys.iterator.flatMap(_.asObject))(readJwk)
   }
 
+  private def jwkJson(jwk: Jwk, options: JwkFormatOptions): Json = Json.obj(
+    jwk.jsonMembers(options.includePrivate).map {
+      case (name, JwkValue.Str(value))   => name -> Json.fromString(value)
+      case (name, JwkValue.Strs(values)) => name -> Json.arr(values.map(Json.fromString)*)
+    }*
+  )
+
+  private def render(json: Json, options: JwkFormatOptions): String =
+    if (options.prettyPrint) json.spaces2 else json.noSpaces
+
+  def formatJwk(jwk: Jwk, options: JwkFormatOptions): String =
+    render(jwkJson(jwk, options), options)
+
+  def formatJwkSet(keys: JwkSet, options: JwkFormatOptions): String =
+    render(Json.obj("keys" -> Json.arr(keys.keys.map(jwkJson(_, options))*)), options)
+
   private def readJwk(json: JsonObject): Jwk = Jwk.fromMembers(
     name => json(name).map(_.asString.getOrElse(throw new JwtNonStringException(name))),
     name =>

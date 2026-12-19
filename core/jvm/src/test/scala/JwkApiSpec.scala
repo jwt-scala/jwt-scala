@@ -18,7 +18,7 @@ class JwkApiSpec extends munit.FunSuite {
     assertEquals(key.keyOperations, keyOperations)
   }
 
-  private def metadataTests[A <: Jwk](name: String, create: () => A)(
+  private def metadataTests[A <: AsymmetricJwk](name: String, create: () => A)(
       withKeyId: (A, Option[String]) => A,
       withUse: (A, Option[JwkUse]) => A,
       withAlgorithm: (A, Option[String]) => A,

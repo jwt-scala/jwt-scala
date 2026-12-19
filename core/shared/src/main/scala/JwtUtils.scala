@@ -173,7 +173,7 @@ object JwtUtils {
     new Array[Byte](length - bytes.length) ++ bytes
   }
 
-  private def decodeBytes(member: String, value: String): Array[Byte] = {
+  private[jwt] def decodeBytes(member: String, value: String): Array[Byte] = {
     val bytes = JwtBase64.decode(value)
     if (bytes.isEmpty) throw new JwtValidationException(s"The [$member] member is empty.")
     bytes

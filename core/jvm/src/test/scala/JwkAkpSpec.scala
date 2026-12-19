@@ -138,4 +138,23 @@ class JwkAkpSpec extends munit.FunSuite {
     assert(json.startsWith("""{"kty":"AKP","kid":""""))
     assert(!json.contains("priv"))
   }
+
+  test("an AKP JWK should hold the private key of its pair, and reject another one") {
+    val algo = JwtAlgorithm.MLDSA44
+    assumeSeedKeys(algo)
+    val pair = KeyPairGenerator.getInstance(algo.fullName).generateKeyPair()
+    val other = KeyPairGenerator.getInstance(algo.fullName).generateKeyPair()
+    val jwk = Jwk.fromPublicKey(pair.getPublic) match {
+      case akp: AkpJwk => akp
+      case unexpected  => fail(s"Unexpected key: $unexpected")
+    }
+    assertEquals(jwk.privateKey, None)
+    val full = jwk.withPrivateKey(Some(pair.getPrivate))
+    assertEquals(full.privateKey, Some(pair.getPrivate))
+    assertNotEquals(full, jwk)
+    assert(full.toString.endsWith(",<private>)"))
+    assert(!full.toString.contains(priv(pair)))
+    assertEquals(full.withPrivateKey(None), jwk)
+    rejects(jwk.withPrivateKey(Some(other.getPrivate)))
+  }
 }

@@ -1,14 +1,14 @@
 package pdi.jwt
 
-import java.math.BigInteger
-import java.security.spec.InvalidKeySpecException
 import java.security.{KeyPair, PrivateKey, SignatureException}
 import java.time.Instant
+import javax.crypto.SecretKey
+import javax.crypto.spec.SecretKeySpec
 import scala.util.{Failure, Success, Try}
 
 import io.circe.ParsingFailure
 import pdi.jwt.JwtAlgorithm.*
-import pdi.jwt.algorithms.JwtAsymmetricAlgorithm
+import pdi.jwt.algorithms.{JwtAsymmetricAlgorithm, JwtHmacAlgorithm}
 import pdi.jwt.exceptions.*
 
 class JwtCirceDecodeWithJwksSpec extends munit.FunSuite {
@@ -409,13 +409,6 @@ class JwtCirceDecodeWithJwksSpec extends munit.FunSuite {
     intercept[JwtValidationException](decode(tokenFor(s), algorithms = Seq.empty).get)
   }
 
-  test("decodeWithJwks should fail with the exception of the JDK for a key it refuses") {
-    val s = signer("rsa-256")
-    val refused =
-      RsaJwk(Some(s.kid), None, None, BigInteger.valueOf(65537), BigInteger.valueOf(65537))
-    intercept[InvalidKeySpecException](decode(tokenFor(s), JwkSet(Seq(refused))).get)
-  }
-
   test("decodeWithJwks should never throw") {
     val result = decode("%%%")
     assert(result.isInstanceOf[Failure[?]])
@@ -433,6 +426,104 @@ class JwtCirceDecodeWithJwksSpec extends munit.FunSuite {
       assert(!message.contains("unknown"), message)
       assert(!message.contains(b64(rsaPublic(s.pair).getModulus.toByteArray)), message)
     }
+  }
+
+  private def secretKey(bytes: Array[Byte], algorithm: String = "RAW"): SecretKey =
+    new SecretKeySpec(bytes, algorithm)
+
+  private val hmacSecrets: Map[String, Array[Byte]] =
+    Seq("hmac-256", "hmac-384", "hmac-512", "hmac-no-alg").map { kid =>
+      kid -> JwtBase64.decode(
+        JwtBase64.encodeString((kid + "-secret-0123456789-0123456789").getBytes)
+      )
+    }.toMap
+
+  private val hmacKeys = JwkSet(
+    Seq(
+      Jwk.fromSecretKey(secretKey(hmacSecrets("hmac-256")), Some("hmac-256"), None, Some("HS256")),
+      Jwk.fromSecretKey(secretKey(hmacSecrets("hmac-384")), Some("hmac-384"), None, Some("HS384")),
+      Jwk.fromSecretKey(secretKey(hmacSecrets("hmac-512")), Some("hmac-512"), None, Some("HS512")),
+      Jwk.fromSecretKey(secretKey(hmacSecrets("hmac-no-alg")), Some("hmac-no-alg"))
+    )
+  )
+
+  private val allKeys = JwkSet(keys.keys ++ hmacKeys.keys)
+
+  private val allAlgorithms: Seq[JwtAlgorithm] =
+    JwtAlgorithm.allAsymmetric() ++ JwtAlgorithm.allHmac()
+
+  private def hmacToken(
+      kid: String,
+      algorithm: JwtHmacAlgorithm,
+      secret: Array[Byte] = Array.emptyByteArray
+  ): String =
+    JwtCirce.encode(
+      JwtHeader(Some(algorithm), Some("JWT"), None, Some(kid)).toJson,
+      claim().toJson,
+      secretKey(if (secret.isEmpty) hmacSecrets(kid) else secret),
+      algorithm
+    )
+
+  private def decodeAny(
+      token: String,
+      algorithms: Seq[JwtAlgorithm] = allAlgorithms,
+      jwks: JwkSet = allKeys
+  ): Try[JwtClaim] = JwtCirce.decodeWithJwks(token, jwks, algorithms)
+
+  Seq("hmac-256" -> HS256, "hmac-384" -> HS384, "hmac-512" -> HS512, "hmac-no-alg" -> HS256)
+    .foreach { case (kid, algorithm) =>
+      test(s"decodeWithJwks should verify a ${algorithm.name} token with the oct key $kid") {
+        assertEquals(
+          decodeAny(hmacToken(kid, algorithm)).map(_.subject),
+          Success(Some("user-1"))
+        )
+      }
+    }
+
+  test("decodeWithJwks should still verify asymmetric tokens when HMAC algorithms are allowed") {
+    assertEquals(decodeAny(tokenFor(signer("p256"))).map(_.subject), Success(Some("user-1")))
+  }
+
+  test("decodeWithJwks should fail an HMAC token signed with another secret") {
+    intercept[JwtValidationException](
+      decodeAny(hmacToken("hmac-256", HS256, "another-secret-0123456789".getBytes)).get
+    )
+  }
+
+  test("decodeWithJwks should fail an HMAC algorithm that is not allowed") {
+    val result = decodeAny(hmacToken("hmac-256", HS256), algorithms = Seq(HS384, RS256))
+    assertEquals(
+      intercept[JwtValidationException](result.get).getMessage,
+      "Invalid signature for this token or wrong algorithm."
+    )
+  }
+
+  test("decodeWithJwks should not use an HMAC key for an asymmetric token, nor the opposite") {
+    val rsaToken = token(Some("hmac-256"), RS256, signer("rsa-256").pair.getPrivate)
+    val _ = intercept[JwtValidationException](decodeAny(rsaToken).get)
+    // The algorithm confusion attack: a HMAC token whose secret is the public key of a RSA key
+    val rsaPublicBytes = signer("rsa-256").pair.getPublic.getEncoded
+    val confused = JwtCirce.encode(
+      JwtHeader(Some(HS256), Some("JWT"), None, Some("rsa-256")).toJson,
+      claim().toJson,
+      secretKey(rsaPublicBytes),
+      HS256
+    )
+    intercept[JwtValidationException](decodeAny(confused).get)
+  }
+
+  test("decodeWithJwks should fail an HMAC token that differs from the alg of its oct key") {
+    intercept[JwtValidationException](decodeAny(hmacToken("hmac-512", HS256)).get)
+  }
+
+  test("decodeWithJwks should fail an HMAC token for an oct key not meant to verify") {
+    val noVerify = hmacKeys.find("hmac-256").get match {
+      case oct: OctetJwk => oct.withKeyOperations(Some(Set("sign")))
+      case other         => fail(s"Unexpected $other")
+    }
+    intercept[JwtValidationException](
+      decodeAny(hmacToken("hmac-256", HS256), jwks = JwkSet(Seq(noVerify))).get
+    )
   }
 
   private def b64(bytes: Array[Byte]): String = JwtBase64.encodeString(bytes)

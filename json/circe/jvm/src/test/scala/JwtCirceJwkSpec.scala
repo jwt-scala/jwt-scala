@@ -32,7 +32,7 @@ class JwtCirceJwkSpec extends munit.FunSuite {
       val jwk = Jwk.fromPublicKey(key, Some("k"), Some(JwkUse.Signature), Some("ALG"))
       val parsed = parseJwk(jwk.toJson)
       assertEquals(parsed, jwk)
-      assertEquals(parsed.publicKey, key)
+      assertEquals(parsed.asInstanceOf[AsymmetricJwk].publicKey, key)
       assertEquals(parsed.toJson, jwk.toJson)
       assertEquals(parsed.thumbprint, jwk.thumbprint)
     }
@@ -42,7 +42,7 @@ class JwtCirceJwkSpec extends munit.FunSuite {
     val key = ShortP521Key
     assert(unsignedBytes(key.getW.getAffineY).length < 66)
     val jwk = Jwk.fromPublicKey(key)
-    assertEquals(parseJwk(jwk.toJson).publicKey, key)
+    assertEquals(parseJwk(jwk.toJson).asInstanceOf[AsymmetricJwk].publicKey, key)
   }
 
   test("parseJwk should read the use member") {
@@ -92,13 +92,20 @@ class JwtCirceJwkSpec extends munit.FunSuite {
     assertEquals(jwk.thumbprint.base64Url, Rfc7638Thumbprint)
   }
 
-  test("parseJwk should ignore private members") {
-    val jwk = parseJwk(rsaJson("k", Rfc7638Modulus, ",\"d\":\"SECRET-D\",\"p\":\"SECRET-P\""))
-    assert(!jwk.toJson.contains("SECRET"), jwk.toJson)
+  test("parseJwk should read private members but never write them with toJson") {
+    val jwk = parseJwk(JwtCirce.formatJwk(privateRsa("k"), compactWithPrivate))
+    assert(jwk.asInstanceOf[AsymmetricJwk].privateKey.isDefined)
     assert(!jwk.toJson.contains("\"d\""), jwk.toJson)
-    val ecKey = Jwk.fromPublicKey(ecPublic(ec(EcCurve.P256)))
-    val withD = ecKey.toJson.dropRight(1) + ",\"d\":\"SECRET-D\"}"
-    assertEquals(parseJwk(withD), ecKey)
+    assert(!jwk.toJson.contains("\"p\""), jwk.toJson)
+    val pair = ec(EcCurve.P256)
+    val ecKey = Jwk.fromPublicKey(ecPublic(pair))
+    val d = JwtUtils.encodeFixed(
+      pair.getPrivate.asInstanceOf[java.security.interfaces.ECPrivateKey].getS,
+      EcCurve.P256.coordinateLength
+    )
+    val parsed = parseJwk(ecKey.toJson.dropRight(1) + ",\"d\":\"" + d + "\"}")
+    assert(parsed.asInstanceOf[AsymmetricJwk].privateKey.isDefined)
+    assertEquals(parsed.toJson, ecKey.toJson)
   }
 
   test("parseJwk should let the parsing failure of a document that is not JSON propagate") {
@@ -110,7 +117,7 @@ class JwtCirceJwkSpec extends munit.FunSuite {
   }
 
   test("parseJwk should reject a key type that is not supported") {
-    intercept[JwtNonSupportedAlgorithm](parseJwk("{\"kty\":\"oct\",\"k\":\"AAAA\"}"))
+    intercept[JwtNonSupportedAlgorithm](parseJwk("{\"kty\":\"not-a-key-type\",\"pub\":\"AAAA\"}"))
   }
 
   test("parseJwk should reject a missing or non string key parameter") {
@@ -193,26 +200,37 @@ class JwtCirceJwkSpec extends munit.FunSuite {
     assertEquals(parsed.thumbprint.base64Url, Rfc8037Ed25519Thumbprint)
   }
 
-  test("parseJwk should leave an RSA key the JDK refuses to fail when its public key is built") {
-    val jwk = parseJwk(rsaJson("k", "AQAB"))
-    intercept[InvalidKeySpecException](jwk.publicKey)
+  test("parseJwk should fail with the exception of the JDK for an RSA key it refuses") {
+    intercept[InvalidKeySpecException](parseJwk(rsaJson("k", "AQAB")))
+  }
+
+  test("parseJwkSet should skip an RSA key the JDK refuses") {
+    val json =
+      "{\"keys\":[" + rsaJson("refused", "AQAB") + "," + rsaJson("ok", Rfc7638Modulus) + "]}"
+    assertEquals(JwtCirce.parseJwkSet(json).keys.map(_.keyId), Seq(Some("ok")))
+  }
+
+  private val compactWithPrivate =
+    JwkFormatOptions.default.withPrettyPrint(false).withIncludePrivate(true)
+
+  private def privateRsa(kid: String): Jwk = {
+    val pair = rsa()
+    Jwk
+      .fromPublicKey(rsaPublic(pair), Some(kid))
+      .asInstanceOf[RsaJwk]
+      .withPrivateKey(Some(pair.getPrivate.asInstanceOf[java.security.interfaces.RSAPrivateKey]))
   }
 
   private val jwksFixture: String = {
-    val second = Jwk.fromPublicKey(rsaPublic(rsa())).asInstanceOf[RsaJwk]
     val ec256 = Jwk.fromPublicKey(ecPublic(ec(EcCurve.P256)), Some("ec-1"), Some(JwkUse.Signature))
     val coordinate = b64(new Array[Byte](32))
     val short = b64(new Array[Byte](31))
     val offCurve = ecJson(EcCurve.P256, BigInteger.ONE, BigInteger.ONE)
     "{\"keys\":[" + Seq(
       rsaJson("rsa-1", Rfc7638Modulus),
-      rsaJson(
-        "rsa-2",
-        second.n,
-        ",\"d\":\"SECRET-D\",\"p\":\"SECRET-P\",\"q\":\"SECRET-Q\",\"dp\":\"SECRET\",\"dq\":\"SECRET\",\"qi\":\"SECRET\""
-      ),
+      JwtCirce.formatJwk(privateRsa("rsa-2"), compactWithPrivate),
       ec256.toJson,
-      "{\"kty\":\"oct\",\"kid\":\"hmac\",\"k\":\"c2VjcmV0\"}",
+      "{\"kty\":\"not-a-key-type\",\"kid\":\"hmac\",\"pub\":\"c2VjcmV0\"}",
       "{\"kty\":\"OKP\",\"crv\":\"X25519\",\"kid\":\"x25519\",\"x\":\"" + coordinate + "\"}",
       "{\"kty\":\"EC\",\"crv\":\"secp256k1\",\"kid\":\"k1\",\"x\":\"" + coordinate + "\",\"y\":\"" + coordinate + "\"}",
       "{\"kty\":\"EC\",\"crv\":\"P-256\",\"kid\":\"short\",\"x\":\"" + short + "\",\"y\":\"" + short + "\"}",
@@ -260,16 +278,17 @@ class JwtCirceJwkSpec extends munit.FunSuite {
     assertEquals(set.keys.map(_.keyOperations), Seq(Some(Set("verify")), None))
   }
 
-  test("parseJwkSet should never read or write private members") {
-    val json = JwtCirce.parseJwkSet(jwksFixture).toJson
-    assert(!json.contains("SECRET"), json)
+  test("parseJwkSet should read private members but never write them with toJson") {
+    val set = JwtCirce.parseJwkSet(jwksFixture)
+    assert(set.find("rsa-2").exists(_.asInstanceOf[AsymmetricJwk].privateKey.isDefined))
+    val json = set.toJson
     assert(!json.contains("\"d\""), json)
     assert(!json.contains("\"p\""), json)
   }
 
   test("parseJwkSet should round trip through toJson") {
     val set = JwtCirce.parseJwkSet(jwksFixture)
-    assertEquals(JwtCirce.parseJwkSet(set.toJson), set)
+    assertEquals(JwtCirce.parseJwkSet(set.toJson).keys.map(_.toJson), set.keys.map(_.toJson))
     val all = JwkSet(
       Seq(
         Jwk.fromPublicKey(rsaPublic(rsa()), Some("a")),
