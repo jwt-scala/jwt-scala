@@ -21,7 +21,11 @@ package algorithms {
     * ML-DSA with an empty context string. Requires a JDK providing ML-DSA (JDK 24+, or a backport
     * to an earlier release).
     */
-  sealed trait JwtMLDSAAlgorithm extends JwtAsymmetricAlgorithm
+  sealed trait JwtMLDSAAlgorithm extends JwtAsymmetricAlgorithm {
+
+    /** The size in bytes of a raw public key (the `pub` member of an AKP JWK), FIPS 204 Table 2. */
+    def publicKeyLength: Int
+  }
 
   final case class JwtUnknownAlgorithm(name: String) extends JwtAlgorithm {
     def fullName: String = name
@@ -131,12 +135,12 @@ object JwtAlgorithm {
   }
 
   case object MLDSA44 extends algorithms.JwtMLDSAAlgorithm {
-    def name = "ML-DSA-44"; def fullName = "ML-DSA-44"
+    def name = "ML-DSA-44"; def fullName = "ML-DSA-44"; def publicKeyLength = 1312
   }
   case object MLDSA65 extends algorithms.JwtMLDSAAlgorithm {
-    def name = "ML-DSA-65"; def fullName = "ML-DSA-65"
+    def name = "ML-DSA-65"; def fullName = "ML-DSA-65"; def publicKeyLength = 1952
   }
   case object MLDSA87 extends algorithms.JwtMLDSAAlgorithm {
-    def name = "ML-DSA-87"; def fullName = "ML-DSA-87"
+    def name = "ML-DSA-87"; def fullName = "ML-DSA-87"; def publicKeyLength = 2592
   }
 }
