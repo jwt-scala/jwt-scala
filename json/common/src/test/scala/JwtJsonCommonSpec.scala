@@ -1,5 +1,8 @@
 package pdi.jwt
 
+import java.security.interfaces.{ECPrivateKey, RSAPrivateCrtKey, RSAPrivateKey}
+import java.security.spec.ECGenParameterSpec
+import java.security.{KeyPair, KeyPairGenerator}
 import java.time.Clock
 import scala.util.{Failure, Success}
 
@@ -208,22 +211,125 @@ abstract class JwtJsonCommonSpec[J] extends munit.FunSuite with JsonCommonFixtur
     }
   }
 
-  test("should parseJwk an RSA key and ignore its private members") {
-    val jwk = defaultJwt.parseJwk(
-      s"""{"kty":"RSA","kid":"rsa-1","use":"sig","alg":"RS256","key_ops":["verify"],"n":"$RsaModulus","e":"AQAB","d":"SECRET-D","p":"SECRET-P"}"""
-    )
-    jwk match {
+  test("should parseJwk an RSA key with its private members") {
+    val pair = rsaPair()
+    val crt = pair.getPrivate.asInstanceOf[RSAPrivateCrtKey]
+    val public = Jwk.fromPublicKey(pair.getPublic, Some("rsa-1")).asInstanceOf[RsaJwk]
+    val full = public.withPrivateKey(Some(crt))
+    val jwk = defaultJwt.formatJwk(full, JwkFormatOptions.default.withIncludePrivate(true))
+    defaultJwt.parseJwk(jwk) match {
       case rsa: RsaJwk =>
-        assertEquals(rsa.keyId, Some("rsa-1"))
-        assertEquals(rsa.use, Some(JwkUse.Signature))
-        assertEquals(rsa.algorithm, Some("RS256"))
-        assertEquals(rsa.keyOperations, Some(Set("verify")))
-        assertEquals(rsa.n, RsaModulus)
-        assertEquals(rsa.e, "AQAB")
+        assertEquals(rsa.privateKey.map(_.getPrivateExponent), Some(crt.getPrivateExponent))
+        assertEquals(
+          rsa.privateKey.collect { case k: RSAPrivateCrtKey => k.getPrimeP },
+          Some(crt.getPrimeP)
+        )
+        assertEquals(rsa, full)
+        assertEquals(rsa.thumbprint, public.thumbprint)
+        assertEquals(rsa.toJson, public.toJson)
       case other => fail(s"Unexpected key: $other")
     }
-    assertEquals(jwk.thumbprint.base64Url, RsaThumbprint)
-    assert(!jwk.toJson.contains("SECRET"), jwk.toJson)
+  }
+
+  test("should parseJwk an RSA key with only a private exponent") {
+    val pair = rsaPair()
+    val crt = pair.getPrivate.asInstanceOf[RSAPrivateCrtKey]
+    val json = Jwk.fromPublicKey(pair.getPublic).toJson.dropRight(1) +
+      s""","d":"${JwtUtils.encodeUInt(crt.getPrivateExponent)}"}"""
+    val jwk = defaultJwt.parseJwk(json).asInstanceOf[RsaJwk]
+    assert(jwk.privateKey.exists(!_.isInstanceOf[RSAPrivateCrtKey]))
+    assertEquals(jwk.privateKey.map(_.getPrivateExponent), Some(crt.getPrivateExponent))
+  }
+
+  test("should not parseJwk an RSA key with partial private members") {
+    val pair = rsaPair()
+    val crt = pair.getPrivate.asInstanceOf[RSAPrivateCrtKey]
+    val members = Seq(
+      "d" -> crt.getPrivateExponent,
+      "p" -> crt.getPrimeP,
+      "q" -> crt.getPrimeQ,
+      "dp" -> crt.getPrimeExponentP,
+      "dq" -> crt.getPrimeExponentQ,
+      "qi" -> crt.getCrtCoefficient
+    ).map { case (name, value) => name -> s""","$name":"${JwtUtils.encodeUInt(value)}"""" }.toMap
+    val public = Jwk.fromPublicKey(pair.getPublic).toJson.dropRight(1)
+    def parse(names: String*): Jwk =
+      defaultJwt.parseJwk(public + names.map(members).mkString + "}")
+
+    // Complete: with and without the CRT members
+    assert(parse("d", "p", "q", "dp", "dq", "qi").privateKey.isDefined)
+    assert(parse("d").privateKey.isDefined)
+    // The first missing member is the one reported
+    assertEquals(intercept[JwtNonStringException](parse("d", "p")).key, "q")
+    assertEquals(intercept[JwtNonStringException](parse("d", "q", "dp", "dq", "qi")).key, "p")
+    assertEquals(intercept[JwtNonStringException](parse("d", "p", "q", "dp", "dq")).key, "qi")
+    // CRT members without the private exponent
+    assertEquals(intercept[JwtNonStringException](parse("p", "q", "dp", "dq", "qi")).key, "d")
+    assertEquals(intercept[JwtNonStringException](parse("qi")).key, "d")
+  }
+
+  test("should parseJwk a key without a private member as having no private key") {
+    val jwk = defaultJwt.parseJwk(s"""{"kty":"RSA","n":"$RsaModulus","e":"AQAB"}""")
+    assertEquals(jwk.privateKey, None)
+  }
+
+  test("should not parseJwk a private member that is not a string") {
+    val json = s"""{"kty":"RSA","n":"$RsaModulus","e":"AQAB","d":1}"""
+    assertEquals(intercept[JwtNonStringException](defaultJwt.parseJwk(json)).key, "d")
+  }
+
+  test("should parseJwk an EC key with its private member") {
+    val pair = ecPair()
+    val priv = pair.getPrivate.asInstanceOf[ECPrivateKey]
+    val public = Jwk.fromPublicKey(pair.getPublic).asInstanceOf[EcJwk]
+    val json = public.toJson.dropRight(1) +
+      s""","d":"${JwtUtils.encodeFixed(priv.getS, EcCurve.P256.coordinateLength)}"}"""
+    val jwk = defaultJwt.parseJwk(json).asInstanceOf[EcJwk]
+    assertEquals(jwk.privateKey.map(_.getS), Some(priv.getS))
+    assertEquals(jwk, public.withPrivateKey(Some(priv)))
+    assertEquals(jwk.toJson, public.toJson)
+  }
+
+  test("should not parseJwk a private member that is not the one of the public key") {
+    val rsaPublic = Jwk.fromPublicKey(rsaPair().getPublic).toJson.dropRight(1)
+    val rsaD =
+      JwtUtils.encodeUInt(rsaPair().getPrivate.asInstanceOf[RSAPrivateCrtKey].getPrivateExponent)
+    val _ = intercept[JwtValidationException](defaultJwt.parseJwk(rsaPublic + s""","d":"$rsaD"}"""))
+
+    val ecPublic = Jwk.fromPublicKey(ecPair().getPublic).toJson.dropRight(1)
+    val ecD = JwtUtils.encodeFixed(
+      ecPair().getPrivate.asInstanceOf[ECPrivateKey].getS,
+      EcCurve.P256.coordinateLength
+    )
+    val _ = intercept[JwtValidationException](defaultJwt.parseJwk(ecPublic + s""","d":"$ecD"}"""))
+
+    intercept[JwtValidationException](
+      defaultJwt.parseJwk(
+        s"""{"kty":"OKP","crv":"Ed25519","x":"$Ed25519X","d":"${JwtBase64.encodeString(
+            new Array[Byte](32)
+          )}"}"""
+      )
+    )
+  }
+
+  test("should parseJwk an OKP key with its private member") {
+    val jwk = defaultJwt.parseJwk(
+      s"""{"kty":"OKP","crv":"Ed25519","x":"$Ed25519X","d":"$Ed25519D"}"""
+    )
+    assertEquals(jwk.toJson, s"""{"kty":"OKP","crv":"Ed25519","x":"$Ed25519X"}""")
+    assertEquals(jwk.thumbprint.base64Url, Ed25519Thumbprint)
+    assertEquals(
+      defaultJwt.formatJwk(jwk, compact.withIncludePrivate(true)),
+      s"""{"kty":"OKP","crv":"Ed25519","x":"$Ed25519X","d":"$Ed25519D"}"""
+    )
+  }
+
+  test("should not parseJwk an OKP private member of the wrong length") {
+    intercept[JwtValidationException](
+      defaultJwt.parseJwk(
+        s"""{"kty":"OKP","crv":"Ed25519","x":"$Ed25519X","d":"$Ed25519X$Ed25519X"}"""
+      )
+    )
   }
 
   test("should parseJwk an EC key") {
@@ -257,20 +363,62 @@ abstract class JwtJsonCommonSpec[J] extends munit.FunSuite with JsonCommonFixtur
     val _ = intercept[T](body)
   }
 
-  test("should parseJwk an AKP key and ignore its private member") {
-    val jwk = defaultJwt.parseJwk(
-      s"""{"kty":"AKP","alg":"ML-DSA-44","kid":"k","pub":"$AkpPub","priv":"$AkpPriv"}"""
-    )
+  test("should parseJwk an AKP key without a private member") {
+    val jwk = defaultJwt.parseJwk(s"""{"kty":"AKP","alg":"ML-DSA-44","kid":"k","pub":"$AkpPub"}""")
     jwk match {
       case akp: AkpJwk =>
         assertEquals(akp.signatureAlgorithm, JwtAlgorithm.MLDSA44)
         assertEquals(akp.pub, AkpPub)
         assertEquals(akp.keyId, Some("k"))
-        assert(!akp.toJson.contains("priv"))
         assertEquals(defaultJwt.parseJwk(akp.toJson), akp)
       case other => fail(s"Unexpected key: $other")
     }
     assertEquals(jwk.thumbprint.base64Url, AkpThumbprint)
+  }
+
+  /** An ML-DSA-44 pair of the JDK, with the `pub` and `priv` members of its AKP key. */
+  private def akpPair(): (KeyPair, String, String) = {
+    val pair = scala.util.Try(KeyPairGenerator.getInstance("ML-DSA-44").generateKeyPair()).toOption
+    assume(pair.exists(_.getPrivate.getEncoded.length == 22 + 32), "ML-DSA seed keys unsupported")
+    val keyPair = pair.get
+    val pub = JwtBase64.encodeString(keyPair.getPublic.getEncoded.takeRight(1312))
+    (keyPair, pub, JwtBase64.encodeString(keyPair.getPrivate.getEncoded.takeRight(32)))
+  }
+
+  test("should parseJwk an AKP key with its private member") {
+    val (pair, pub, priv) = akpPair()
+    val jwk =
+      defaultJwt.parseJwk(s"""{"kty":"AKP","alg":"ML-DSA-44","pub":"$pub","priv":"$priv"}""")
+    jwk match {
+      case akp: AkpJwk =>
+        assertEquals(akp.privateKey, Some(pair.getPrivate))
+        assert(!akp.toJson.contains("priv"))
+        assertEquals(
+          defaultJwt.parseJwk(
+            defaultJwt.formatJwk(akp, JwkFormatOptions.default.withIncludePrivate(true))
+          ),
+          akp
+        )
+        assert(
+          defaultJwt
+            .formatJwk(akp, JwkFormatOptions.default.withIncludePrivate(true))
+            .contains(priv)
+        )
+        assert(!defaultJwt.formatJwk(akp).contains(priv))
+      case other => fail(s"Unexpected key: $other")
+    }
+  }
+
+  test("should not parseJwk an AKP private member that is not the one of the public key") {
+    val (_, pub, _) = akpPair()
+    rejects[JwtValidationException](
+      defaultJwt.parseJwk(
+        s"""{"kty":"AKP","alg":"ML-DSA-44","pub":"$pub","priv":"$AkpPriv"}"""
+      )
+    )
+    rejects[JwtValidationException](
+      defaultJwt.parseJwk(s"""{"kty":"AKP","alg":"ML-DSA-44","pub":"$pub","priv":"AAAA"}""")
+    )
   }
 
   test("should not parseJwk an AKP key that is not usable") {
@@ -392,6 +540,105 @@ abstract class JwtJsonCommonSpec[J] extends munit.FunSuite with JsonCommonFixtur
     assertEquals(defaultJwt.parseJwkSet(set.toJson), set)
   }
 
+  private val compact = JwkFormatOptions.default.withPrettyPrint(false)
+
+  private def privateJwks(): Seq[Jwk] = {
+    val rsa = rsaPair()
+    val ec = ecPair()
+    Seq(
+      Jwk
+        .fromPublicKey(
+          rsa.getPublic,
+          Some("rsa-1"),
+          Some(JwkUse.Signature),
+          Some("RS256"),
+          Some(Set("sign", "verify"))
+        )
+        .asInstanceOf[RsaJwk]
+        .withPrivateKey(Some(rsa.getPrivate.asInstanceOf[RSAPrivateKey])),
+      Jwk
+        .fromPublicKey(ec.getPublic, Some("ec-1"))
+        .asInstanceOf[EcJwk]
+        .withPrivateKey(Some(ec.getPrivate.asInstanceOf[ECPrivateKey])),
+      defaultJwt.parseJwk(
+        s"""{"kty":"OKP","crv":"Ed25519","kid":"okp-1","x":"$Ed25519X","d":"$Ed25519D"}"""
+      )
+    )
+  }
+
+  test("should formatJwk with the public parameters only by default") {
+    privateJwks().foreach { jwk =>
+      val json = defaultJwt.formatJwk(jwk)
+      assert(json.contains("\n"), json)
+      assert(!json.contains("\"d\""), json)
+      assert(!json.contains("\"p\""), json)
+      assertEquals(defaultJwt.parseJwk(json), defaultJwt.parseJwk(jwk.toJson))
+      assertEquals(defaultJwt.parseJwk(json).privateKey, None)
+    }
+  }
+
+  test("should formatJwk without whitespace when not pretty printing") {
+    privateJwks().foreach { jwk =>
+      val json = defaultJwt.formatJwk(jwk, compact)
+      assert(!json.exists(_.isWhitespace), json)
+      assertEquals(json, jwk.toJson)
+    }
+  }
+
+  test("should formatJwk with the private key when asked to") {
+    privateJwks().foreach { jwk =>
+      Seq(compact, JwkFormatOptions.default).foreach { base =>
+        val json = defaultJwt.formatJwk(jwk, base.withIncludePrivate(true))
+        assert(json.contains("\"d\""), json)
+        assertEquals(defaultJwt.parseJwk(json), jwk)
+        assertEquals(defaultJwt.parseJwk(json).thumbprint, jwk.thumbprint)
+      }
+    }
+  }
+
+  test("should formatJwk the members of a key in order, with key_ops as an array") {
+    val rsa = privateJwks().head
+    val json = defaultJwt.formatJwk(rsa, compact.withIncludePrivate(true))
+    assert(
+      json.startsWith(
+        "{\"kty\":\"RSA\",\"kid\":\"rsa-1\",\"use\":\"sig\",\"alg\":\"RS256\",\"key_ops\":[\"sign\",\"verify\"],\"n\":"
+      ),
+      json
+    )
+    assert(json.endsWith("\"}") && json.contains(",\"d\":"), json)
+    assert(
+      json.indexOf("\"d\":") < json.indexOf("\"p\":") &&
+        json.indexOf("\"p\":") < json.indexOf("\"q\":") &&
+        json.indexOf("\"q\":") < json.indexOf("\"dp\":") &&
+        json.indexOf("\"dp\":") < json.indexOf("\"dq\":") &&
+        json.indexOf("\"dq\":") < json.indexOf("\"qi\":"),
+      json
+    )
+  }
+
+  test("should formatJwkSet with the public parameters only by default") {
+    val set = JwkSet(privateJwks())
+    val json = defaultJwt.formatJwkSet(set)
+    assert(json.contains("\n"), json)
+    assert(!json.contains("\"d\""), json)
+    assertEquals(defaultJwt.parseJwkSet(json), defaultJwt.parseJwkSet(set.toJson))
+  }
+
+  test("should formatJwkSet with the private keys when asked to") {
+    val set = JwkSet(privateJwks())
+    Seq(compact, JwkFormatOptions.default).foreach { base =>
+      val json = defaultJwt.formatJwkSet(set, base.withIncludePrivate(true))
+      assertEquals(defaultJwt.parseJwkSet(json), set)
+      assertEquals(json.contains("\n"), base.prettyPrint)
+    }
+    assertEquals(defaultJwt.formatJwkSet(set, compact), set.toJson)
+  }
+
+  test("should formatJwkSet an empty set") {
+    assertEquals(defaultJwt.parseJwkSet(defaultJwt.formatJwkSet(JwkSet(Nil))), JwkSet(Nil))
+    assertEquals(defaultJwt.formatJwkSet(JwkSet(Nil), compact), """{"keys":[]}""")
+  }
+
   test("should not parseJwkSet a document that has no keys array") {
     Seq("{}", """{"keys":{}}""", """{"keys":"x"}""", """{"keys":null}""", "[]")
       .foreach { json => intercept[JwtValidationException](defaultJwt.parseJwkSet(json)) }
@@ -416,6 +663,19 @@ object JwtJsonCommonSpec {
   val AkpPriv = "A" * 43
   val AkpThumbprint = "2CJAHa1baogysYbpTDvpCwkYgjufJNrkcgQy0gi_2fU"
 
+  private def rsaPair(): KeyPair = {
+    val generator = KeyPairGenerator.getInstance("RSA")
+    generator.initialize(2048)
+    generator.generateKeyPair()
+  }
+
+  private def ecPair(): KeyPair = {
+    val generator = KeyPairGenerator.getInstance("EC")
+    generator.initialize(new ECGenParameterSpec(EcCurve.P256.jdkName))
+    generator.generateKeyPair()
+  }
+
+  val Ed25519D = "nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A"
   val Ed25519X = "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
   val Ed25519Thumbprint = "kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k"
 }

@@ -219,8 +219,9 @@ trait JwtJsonCommon[J, H, C] extends JwtCore[H, C] {
   def decodeJson(token: String, key: PublicKey): Try[J] =
     decodeJson(token, key, JwtOptions.DEFAULT)
 
-  /** Parse a public JWK. Private members such as `d`, `p` or `q` are ignored. If the document is
-    * not valid JSON, the parse error of the JSON library is let through.
+  /** Parse a JWK. Private members such as `d`, `p` or `q` are read into the `privateKey` of the key
+    * when `d` is present. If the document is not valid JSON, the parse error of the JSON library is
+    * let through.
     *
     * @throws pdi.jwt.exceptions.JwtValidationException
     *   if the document is not a JSON object, or a key parameter is empty, has the wrong length or
@@ -243,6 +244,27 @@ trait JwtJsonCommon[J, H, C] extends JwtCore[H, C] {
     *   if the document has no `keys` array
     */
   def parseJwkSet(json: String): JwkSet
+
+  /** Write a JWK as a JSON object, with the members of `Jwk.toJson`. The private key of the JWK, if
+    * any, is only written when `options` include it, see [[JwkFormatOptions.withIncludePrivate]].
+    * The output is indented as per [[JwkFormatOptions.withPrettyPrint]], in the manner of the JSON
+    * library.
+    */
+  def formatJwk(jwk: Jwk, options: JwkFormatOptions): String
+
+  /** Write a JWK with the default options, which are to pretty print the public parameters only. */
+  def formatJwk(jwk: Jwk): String = formatJwk(jwk, JwkFormatOptions.default)
+
+  /** Write a JWK Set as a JSON object with a `keys` array, each key being written as per
+    * [[formatJwk(jwk:pdi\.jwt\.Jwk,options:pdi\.jwt\.JwkFormatOptions)*]]. The private keys are
+    * only written when `options` include them.
+    */
+  def formatJwkSet(keys: JwkSet, options: JwkFormatOptions): String
+
+  /** Write a JWK Set with the default options, which are to pretty print the public parameters
+    * only.
+    */
+  def formatJwkSet(keys: JwkSet): String = formatJwkSet(keys, JwkFormatOptions.default)
 
   /** Decode a token verified with a key of the set that has the `kid` of its header.
     *

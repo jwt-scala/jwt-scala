@@ -34,6 +34,22 @@ trait JwtJsonParser[H, C] extends JwtJsonCommon[JsObject, H, C] with JwtJsonImpl
     case _ => throw new JwtValidationException("A JWK Set must have a [keys] array.")
   }
 
+  private def jwkJson(jwk: Jwk, options: JwkFormatOptions): JsObject = JsObject(
+    jwk.jsonMembers(options.includePrivate).map {
+      case (name, JwkValue.Str(value))   => name -> (JsString(value): JsValue)
+      case (name, JwkValue.Strs(values)) => name -> (JsArray(values.map(JsString(_))): JsValue)
+    }
+  )
+
+  private def render(json: JsValue, options: JwkFormatOptions): String =
+    if (options.prettyPrint) Json.prettyPrint(json) else Json.stringify(json)
+
+  def formatJwk(jwk: Jwk, options: JwkFormatOptions): String =
+    render(jwkJson(jwk, options), options)
+
+  def formatJwkSet(keys: JwkSet, options: JwkFormatOptions): String =
+    render(JsObject(Seq("keys" -> JsArray(keys.keys.map(jwkJson(_, options))))), options)
+
   private def readJwk(json: JsObject): Jwk = Jwk.fromMembers(
     name =>
       json.value.get(name).map {

@@ -1,6 +1,7 @@
 package pdi.jwt
 
 import java.math.BigInteger
+import java.security.interfaces.{ECPrivateKey, RSAPrivateCrtKey}
 import java.security.spec.{ECGenParameterSpec, InvalidKeySpecException}
 import java.security.{KeyPairGenerator, MessageDigest, PublicKey}
 
@@ -172,10 +173,9 @@ class JwkSpec extends munit.FunSuite {
     }
   }
 
-  test("RsaJwk.publicKey should let the exception of the JDK key factory propagate") {
-    val jwk = RsaJwk(None, None, None, BigInteger.valueOf(65537), BigInteger.valueOf(65537))
+  test("RsaJwk should let the exception of the JDK key factory propagate") {
     intercept[InvalidKeySpecException] {
-      jwk.publicKey
+      RsaJwk(None, None, None, BigInteger.valueOf(65537), BigInteger.valueOf(65537))
     }
   }
 
@@ -490,6 +490,94 @@ class JwkSpec extends munit.FunSuite {
       independentThumbprint(
         "{\"e\":\"" + rsaJwk.e + "\",\"kty\":\"RSA\",\"n\":\"" + rsaJwk.n + "\"}"
       )
+    )
+  }
+
+  test("privateKey should be absent unless set") {
+    assertEquals(rfcRsa().privateKey, None)
+    assertEquals(Jwk.fromPublicKey(ecPublic(ec(EcCurve.P256))).privateKey, None)
+  }
+
+  test("an RSA key should hold its private key, and toJson should not write it") {
+    val pair = rsa()
+    val priv = pair.getPrivate.asInstanceOf[RSAPrivateCrtKey]
+    val pub = Jwk.fromPublicKey(rsaPublic(pair)).asInstanceOf[RsaJwk]
+    val jwk = pub.withPrivateKey(Some(priv))
+    assertEquals(jwk.privateKey, Some(priv))
+    assertEquals(jwk.toJson, pub.toJson)
+    assertEquals(jwk.thumbprint, pub.thumbprint)
+    assertNotEquals(jwk, pub)
+    assertEquals(jwk.withKeyId(Some("k")).privateKey, Some(priv))
+    assertEquals(jwk.withPrivateKey(None), pub)
+    assert(!jwk.toString.contains(priv.getPrivateExponent.toString), jwk.toString)
+    assertEquals(
+      jwk.jsonMembers(includePrivate = true).map(_._1),
+      Seq("kty", "n", "e", "d", "p", "q", "dp", "dq", "qi")
+    )
+  }
+
+  test("an RSA key should not take a private key of another modulus") {
+    val pub = Jwk.fromPublicKey(rsaPublic(rsa())).asInstanceOf[RsaJwk]
+    intercept[JwtValidationException](
+      pub.withPrivateKey(
+        Some(rsa().getPrivate.asInstanceOf[java.security.interfaces.RSAPrivateKey])
+      )
+    )
+  }
+
+  test("an EC key should hold its private key, and toJson should not write it") {
+    EcCurve.all().foreach { curve =>
+      val pair = ec(curve)
+      val priv = pair.getPrivate.asInstanceOf[ECPrivateKey]
+      val pub = Jwk.fromPublicKey(ecPublic(pair)).asInstanceOf[EcJwk]
+      val jwk = pub.withPrivateKey(Some(priv))
+      assertEquals(jwk.privateKey, Some(priv))
+      assertEquals(jwk.toJson, pub.toJson)
+      assert(!jwk.toString.contains(priv.getS.toString), jwk.toString)
+      assertEquals(
+        jwk.jsonMembers(includePrivate = true).last,
+        "d" -> JwkValue.Str(b64(priv.getS, curve.coordinateLength))
+      )
+    }
+  }
+
+  test("an EC key should not take a private key of another curve") {
+    val pub = Jwk.fromPublicKey(ecPublic(ec(EcCurve.P256))).asInstanceOf[EcJwk]
+    intercept[JwtValidationException](
+      pub.withPrivateKey(Some(ec(EcCurve.P384).getPrivate.asInstanceOf[ECPrivateKey]))
+    )
+  }
+
+  test("an OKP key should hold its private key, and toJson should not write it") {
+    OkpCurve.all().foreach { curve =>
+      val pair = okp(curve)
+      val pub = Jwk.fromPublicKey(pair.getPublic).asInstanceOf[OkpJwk]
+      val jwk = pub.withPrivateKey(Some(pair.getPrivate))
+      assertEquals(jwk.privateKey.map(_.getEncoded.toSeq), Some(pair.getPrivate.getEncoded.toSeq))
+      assertEquals(jwk.toJson, pub.toJson)
+      assertEquals(jwk.withPrivateKey(None), pub)
+      assertEquals(jwk.privateMembers.map(_._1), Seq("d"))
+      assert(!jwk.toString.contains(jwk.privateMembers.head._2), jwk.toString)
+    }
+  }
+
+  test("an OKP key should not take a private key of another curve") {
+    val pub = Jwk.fromPublicKey(okp(OkpCurve.Ed25519).getPublic).asInstanceOf[OkpJwk]
+    val _ =
+      intercept[JwtValidationException](pub.withPrivateKey(Some(okp(OkpCurve.Ed448).getPrivate)))
+    intercept[JwtValidationException](pub.withPrivateKey(Some(rsa().getPrivate)))
+  }
+
+  test("an EC key should not take the private key of another key on the same curve") {
+    val pub = Jwk.fromPublicKey(ecPublic(ec(EcCurve.P256))).asInstanceOf[EcJwk]
+    val other = ec(EcCurve.P256).getPrivate.asInstanceOf[ECPrivateKey]
+    val _ = intercept[JwtValidationException](pub.withPrivateKey(Some(other)))
+  }
+
+  test("an OKP key should not take the private key of another key on the same curve") {
+    val pub = Jwk.fromPublicKey(okp(OkpCurve.Ed25519).getPublic).asInstanceOf[OkpJwk]
+    val _ = intercept[JwtValidationException](
+      pub.withPrivateKey(Some(okp(OkpCurve.Ed25519).getPrivate))
     )
   }
 }

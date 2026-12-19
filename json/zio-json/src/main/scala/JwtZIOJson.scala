@@ -3,6 +3,7 @@ package pdi.jwt
 import java.time.Clock
 
 import pdi.jwt.exceptions.{JwtNonStringException, JwtValidationException}
+import zio.Chunk
 import zio.json.*
 import zio.json.ast.*
 import zio.json.ast.JsonCursor.*
@@ -33,6 +34,28 @@ trait JwtZIOJsonParser[H, C] extends JwtJsonCommon[Json, H, C] {
       .getOrElse(throw new JwtValidationException("A JWK Set must have a [keys] array."))
     JwtJsonCommon.readJwkSetKeys(keys.iterator.collect { case key: Json.Obj => key })(readJwk)
   }
+
+  private def jwkJson(jwk: Jwk, options: JwkFormatOptions): Json.Obj = Json.Obj(
+    Chunk.fromIterable(jwk.jsonMembers(options.includePrivate).map {
+      case (name, JwkValue.Str(value))   => name -> (Json.Str(value): Json)
+      case (name, JwkValue.Strs(values)) =>
+        name -> (Json.Arr(Chunk.fromIterable(values.map(Json.Str(_)))): Json)
+    })
+  )
+
+  private def render(json: Json, options: JwkFormatOptions): String =
+    if (options.prettyPrint) json.toJsonPretty else json.toJson
+
+  def formatJwk(jwk: Jwk, options: JwkFormatOptions): String =
+    render(jwkJson(jwk, options), options)
+
+  def formatJwkSet(keys: JwkSet, options: JwkFormatOptions): String =
+    render(
+      Json.Obj(
+        Chunk("keys" -> (Json.Arr(Chunk.fromIterable(keys.keys.map(jwkJson(_, options)))): Json))
+      ),
+      options
+    )
 
   private def readJwk(json: Json.Obj): Jwk = Jwk.fromMembers(
     name =>

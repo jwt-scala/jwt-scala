@@ -35,6 +35,23 @@ trait JwtUpickleParser[H, C] extends JwtJsonCommon[ujson.Value, H, C] with JwtUp
     JwtJsonCommon.readJwkSetKeys(keys.iterator.collect { case key: ujson.Obj => key })(readJwk)
   }
 
+  private def jwkJson(jwk: Jwk, options: JwkFormatOptions): ujson.Obj = ujson.Obj.from(
+    jwk.jsonMembers(options.includePrivate).map {
+      case (name, JwkValue.Str(value))   => name -> (ujson.Str(value): ujson.Value)
+      case (name, JwkValue.Strs(values)) =>
+        name -> (ujson.Arr.from(values.map(ujson.Str(_))): ujson.Value)
+    }
+  )
+
+  private def render(json: ujson.Value, options: JwkFormatOptions): String =
+    if (options.prettyPrint) ujson.write(json, indent = 2) else ujson.write(json)
+
+  def formatJwk(jwk: Jwk, options: JwkFormatOptions): String =
+    render(jwkJson(jwk, options), options)
+
+  def formatJwkSet(keys: JwkSet, options: JwkFormatOptions): String =
+    render(ujson.Obj("keys" -> ujson.Arr.from(keys.keys.map(jwkJson(_, options)))), options)
+
   private def readJwk(json: ujson.Obj): Jwk = Jwk.fromMembers(
     name =>
       json.value.get(name).map {
