@@ -40,6 +40,13 @@ private[jwt] object MlDsaKeyEncoding {
     Array[Byte](0x30) ++ longLength(algId.length + bitString.length) ++ algId ++ bitString
   }
 
+  /** The start of the PKCS#8 PrivateKeyInfo of a private key in seed form (RFC 9881), which the 32
+    * bytes of the seed follow.
+    */
+  def pkcs8Header(algorithm: JwtMLDSAAlgorithm): Array[Byte] =
+    Array[Byte](0x30, 0x34, 0x02, 0x01, 0x00) ++ algorithmIdentifier(algorithm) ++
+      Array[Byte](0x04, 0x22, 0x80.toByte, 0x20)
+
   /** The raw public key of an encoded SubjectPublicKeyInfo. */
   def rawPublicKey(algorithm: JwtMLDSAAlgorithm, encoded: Array[Byte]): Array[Byte] = {
     val expected = spki(algorithm, new Array[Byte](algorithm.publicKeyLength))

@@ -30,7 +30,7 @@ class JwkApiEvolutionSpec extends munit.FunSuite {
     }
   }
 
-  private def metadataTests[A <: Jwk](name: String, original: () => A)(
+  private def metadataTests[A <: AsymmetricJwk](name: String, original: () => A)(
       withKeyId: (A, Option[String]) => A,
       withUse: (A, Option[JwkUse]) => A,
       withAlgorithm: (A, Option[String]) => A,
@@ -106,5 +106,35 @@ class JwkApiEvolutionSpec extends munit.FunSuite {
     assert(!use.equals(null))
     assert(!use.equals(JwkUse.Signature))
     assertEquals(use.toString, "Other(custom)")
+  }
+
+  test("JwkFormatOptions should not be constructible nor expose case-class APIs") {
+    val options = JwkFormatOptions.default
+    assert(!(options: AnyRef).isInstanceOf[Product])
+    assert(!options.getClass.getMethods.exists(_.getName == "copy"))
+    assert(
+      !JwkFormatOptions.getClass.getMethods.exists(m => Set("apply", "unapply").contains(m.getName))
+    )
+  }
+
+  test("JwkFormatOptions should default to pretty printing public parameters") {
+    assertEquals(JwkFormatOptions.default.includePrivate, false)
+    assertEquals(JwkFormatOptions.default.prettyPrint, true)
+  }
+
+  test("JwkFormatOptions should return modified copies") {
+    val base = JwkFormatOptions.default
+    val changed = base.withIncludePrivate(true).withPrettyPrint(false)
+    assertEquals(changed.includePrivate, true)
+    assertEquals(changed.prettyPrint, false)
+    assertEquals(base.includePrivate, false)
+    assertEquals(base.prettyPrint, true)
+    assertEquals(changed.withIncludePrivate(false).withPrettyPrint(true), base)
+    assertEquals(
+      changed.withIncludePrivate(false).withPrettyPrint(true).hashCode(),
+      base.hashCode()
+    )
+    assertNotEquals(changed, base)
+    assert(!base.equals(null))
   }
 }
