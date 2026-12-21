@@ -239,27 +239,65 @@ class JwtCirceDecodeWithJwksSpec extends munit.FunSuite {
       )
     )
     val result = decode(signed, ecSet)
+    val message = intercept[JwtValidationException](result.get).getMessage
     assertEquals(
-      intercept[JwtValidationException](result.get).getMessage,
-      "The type or curve of the key doesn't match the algorithm."
+      message,
+      "Multiple keys matched the key id (kid) [dup] but none of them were candidates for the token: " +
+        "(1) The type or curve of the key doesn't match the algorithm. " +
+        "(2) The type or curve of the key doesn't match the algorithm."
     )
     assert(!result.failed.get.isInstanceOf[JwtUnknownKeyIdException])
   }
 
-  test("decodeWithJwks should report the failure of the first key sharing the kid") {
+  test("decodeWithJwks should report the failure of every key sharing the kid") {
     val rsaSigner = signer("rsa-256")
     val signed = token(Some("dup"), RS256, rsaSigner.pair.getPrivate)
     val encrypting =
       Jwk.fromPublicKey(rsaSigner.pair.getPublic, Some("dup"), Some(JwkUse.Encryption))
     val ec = Jwk.fromPublicKey(signer("p256").pair.getPublic, Some("dup"))
+    val prefix =
+      "Multiple keys matched the key id (kid) [dup] but none of them were candidates for the token: "
     assertEquals(
       intercept[JwtValidationException](decode(signed, JwkSet(Seq(encrypting, ec))).get).getMessage,
-      "The key is meant for encryption, not for signatures."
+      prefix + "(1) The key is meant for encryption, not for signatures. " +
+        "(2) The type or curve of the key doesn't match the algorithm."
     )
     assertEquals(
       intercept[JwtValidationException](decode(signed, JwkSet(Seq(ec, encrypting))).get).getMessage,
-      "The type or curve of the key doesn't match the algorithm."
+      prefix + "(1) The type or curve of the key doesn't match the algorithm. " +
+        "(2) The key is meant for encryption, not for signatures."
     )
+  }
+
+  private val lenient =
+    JwkParseOptions.lenient
+
+  test("decodeWithJwks should report the error of a key that is unsupported or invalid") {
+    val s = signer("rsa-256")
+    val signed = tokenFor(s)
+    def failure(set: String): String =
+      intercept[JwtValidationException](
+        decode(signed, JwtCirce.parseJwkSet(set, lenient)).get
+      ).getMessage
+    val message = failure(s"""{"keys":[{"kty":"foo","kid":"${s.kid}"}]}""")
+    assert(message.contains("[foo]") && message.contains("not currently supported"), message)
+    val invalid = s"""{"kty":"RSA","kid":"${s.kid}","n":"","e":"AQAB"}"""
+    assert(failure(s"""{"keys":[$invalid]}""").contains("[n]"))
+    val both = failure(s"""{"keys":[{"kty":"foo","kid":"${s.kid}"},$invalid]}""")
+    assert(both.startsWith("Multiple keys matched the key id (kid)"), both)
+    assert(both.contains("(1)") && both.contains("[foo]"), both)
+    assert(both.contains("(2)") && both.contains("[n]"), both)
+  }
+
+  test("decodeWithJwks should skip a key that is invalid for a usable one with the same kid") {
+    val s = signer("rsa-256")
+    val set = JwkSet(
+      Seq(
+        JwtCirce.parseJwk(s"""{"kty":"RSA","kid":"${s.kid}","n":"","e":"AQAB"}""", lenient),
+        Jwk.fromPublicKey(s.pair.getPublic, Some(s.kid))
+      )
+    )
+    assert(decode(tokenFor(s), set).isSuccess)
   }
 
   test("decodeWithJwks should still verify the signature with the selected key only") {
@@ -321,9 +359,13 @@ class JwtCirceDecodeWithJwksSpec extends munit.FunSuite {
     intercept[JwtValidationException](decode(tokenFor(s), withOpsDocument(s, "[\"sign\"]")).get)
   }
 
-  test("decodeWithJwks should not find a key whose key_ops is malformed in a JWK Set document") {
+  test("decodeWithJwks should not use a key whose key_ops is malformed in a JWK Set document") {
     val s = signer("rsa-256")
-    intercept[JwtUnknownKeyIdException](decode(tokenFor(s), withOpsDocument(s, "\"verify\"")).get)
+    val message =
+      intercept[JwtValidationException](
+        decode(tokenFor(s), withOpsDocument(s, "\"verify\"")).get
+      ).getMessage
+    assert(message.contains("[key_ops]"), message)
   }
 
   test("decodeWithJwks should fail when the key is meant for encryption") {

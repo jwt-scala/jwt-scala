@@ -232,6 +232,112 @@ sealed trait SymmetricJwk extends Jwk {
     throw new UnsupportedOperationException("A symmetric key has no public key.")
 }
 
+/** A JWK that can not be used to verify tokens, as it is not supported or its cryptographic
+  * material is not valid. See [[UnsupportedJwk]] and [[InvalidJwk]].
+  *
+  * Parsing only gives such a key when [[JwkParseOptions]] do not reject it, so that one bad key
+  * does not make a whole JWK Set unusable, as RFC 7517 section 5 has implementations do. The key
+  * keeps the `kid`, `use`, `alg`, `key_ops` and `kty` members that could be read, and no other:
+  * they are the only ones that `toJson` and the `formatJwk` methods write, so that JSON can not be
+  * parsed back into a key. Selecting it with `decodeWithJwks` fails with its [[errorMessage]].
+  */
+sealed trait UnusableJwk extends Jwk {
+
+  /** The `kty` member of the document, `None` when it is missing or is not a string. */
+  def kty: Option[String]
+
+  /** Why the key can not be used: what is not supported, or the validation error. */
+  def errorMessage: String
+
+  /** The exception that parsing the key failed with, which parsing throws for this key when asked
+    * to reject it, see [[JwkParseOptions]].
+    */
+  private[jwt] def cause: Throwable
+
+  /** @throws java.lang.UnsupportedOperationException
+    *   always, as the key could not be read
+    */
+  override def publicKey: PublicKey =
+    throw new UnsupportedOperationException(s"The key is not usable: $errorMessage")
+
+  override def thumbprint: JwkThumbprint =
+    throw new UnsupportedOperationException(s"The key is not usable: $errorMessage")
+
+  override private[jwt] def jsonMembers(includePrivate: Boolean): Seq[(String, JwkValue)] =
+    super.jsonMembers(includePrivate).filterNot { case (name, _) => name == "kty" && kty.isEmpty }
+
+  private[jwt] def keyType: String = kty.getOrElse("")
+
+  private[jwt] def keyMembers: Seq[(String, String)] = Nil
+
+  private[jwt] def privateMembers: Seq[(String, String)] = Nil
+
+  override private[jwt] def thumbprintMembers: Seq[(String, String)] =
+    throw new UnsupportedOperationException(s"The key is not usable: $errorMessage")
+
+  private[jwt] def isCompatibleWith(algorithm: JwtAlgorithm): Boolean = false
+}
+
+/** A JWK that is well formed as far as could be told, but of a key type, curve or algorithm that is
+  * not supported, e.g. a `kty` of `foo`, or an `OKP` key on `X25519`. The [[errorMessage]] says
+  * what is not supported.
+  */
+final class UnsupportedJwk private[jwt] (
+    val keyId: Option[String],
+    val use: Option[JwkUse],
+    val algorithm: Option[String],
+    val keyOperations: Option[Set[String]],
+    val kty: Option[String],
+    private[jwt] val cause: Throwable
+) extends UnusableJwk {
+
+  def errorMessage: String = Jwk.messageOf(cause)
+
+  override def equals(other: Any): Boolean = other match {
+    case that: UnsupportedJwk =>
+      keyId == that.keyId && use == that.use && algorithm == that.algorithm &&
+      keyOperations == that.keyOperations && kty == that.kty && errorMessage == that.errorMessage
+    case _ => false
+  }
+
+  override def hashCode(): Int =
+    (keyId, use, algorithm, keyOperations, kty, errorMessage).hashCode()
+
+  override def toString: String =
+    s"UnsupportedJwk($keyId,$use,$algorithm,$keyOperations,$kty,$errorMessage)"
+}
+
+/** A JWK of a supported key type that can not be read: a member is missing or is not of the right
+  * type, or its cryptographic material failed validation, e.g. a parameter that is not valid
+  * base64url or of the wrong length, a point that is not on its curve, a key the JDK refuses, or a
+  * private key that is not the one of the public key. It is also what a value that is not a JSON
+  * object, in a JWK Set, is read as. The [[errorMessage]] is the validation error.
+  */
+final class InvalidJwk private[jwt] (
+    val keyId: Option[String],
+    val use: Option[JwkUse],
+    val algorithm: Option[String],
+    val keyOperations: Option[Set[String]],
+    val kty: Option[String],
+    private[jwt] val cause: Throwable
+) extends UnusableJwk {
+
+  def errorMessage: String = Jwk.messageOf(cause)
+
+  override def equals(other: Any): Boolean = other match {
+    case that: InvalidJwk =>
+      keyId == that.keyId && use == that.use && algorithm == that.algorithm &&
+      keyOperations == that.keyOperations && kty == that.kty && errorMessage == that.errorMessage
+    case _ => false
+  }
+
+  override def hashCode(): Int =
+    (keyId, use, algorithm, keyOperations, kty, errorMessage).hashCode()
+
+  override def toString: String =
+    s"InvalidJwk($keyId,$use,$algorithm,$keyOperations,$kty,$errorMessage)"
+}
+
 /** The value of a member of the JSON form of a key, which JSON modules turn into their own
   * representation.
   */
@@ -282,6 +388,52 @@ object Jwk {
     * of key.
     */
   private[jwt] def fromMembers(
+      member: String => Option[String],
+      listMember: String => Option[List[String]]
+  ): Jwk =
+    try readMembers(member, listMember)
+    catch {
+      // Whatever of the metadata can be read is kept, so that the key can be told apart
+      case e @ (_: JwtNonSupportedAlgorithm | _: JwtNonSupportedCurve) =>
+        new UnsupportedJwk(
+          lenient(member("kid")),
+          lenient(member("use")).map(JwkUse.fromString),
+          lenient(member("alg")),
+          lenient(listMember("key_ops")).map(_.toSet),
+          lenient(member("kty")),
+          e
+        )
+      // Only what reading and validating a key is known to throw, so that a bug is not hidden
+      case e @ (_: JwtException | _: IllegalArgumentException | _: GeneralSecurityException) =>
+        new InvalidJwk(
+          lenient(member("kid")),
+          lenient(member("use")).map(JwkUse.fromString),
+          lenient(member("alg")),
+          lenient(listMember("key_ops")).map(_.toSet),
+          lenient(member("kty")),
+          e
+        )
+    }
+
+  private def lenient[A](read: => Option[A]): Option[A] =
+    try read
+    catch { case _: JwtNonStringException => None }
+
+  /** The key for a JSON value of a JWK Set that is not an object, which has no members to read. */
+  private[jwt] def notAnObject: Jwk =
+    new InvalidJwk(
+      None,
+      None,
+      None,
+      None,
+      None,
+      new JwtValidationException("A JWK must be a JSON object.")
+    )
+
+  private[jwt] def messageOf(e: Throwable): String =
+    Option(e.getMessage).filter(_.nonEmpty).getOrElse(e.getClass.getSimpleName)
+
+  private def readMembers(
       member: String => Option[String],
       listMember: String => Option[List[String]]
   ): Jwk = {

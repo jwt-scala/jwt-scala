@@ -23,14 +23,11 @@ trait JwtJsonParser[H, C] extends JwtJsonCommon[JsObject, H, C] with JwtJsonImpl
       case _                => throw new JwtNonStringException("alg")
     }
 
-  def parseJwk(json: String): Jwk = Json.parse(json) match {
-    case obj: JsObject => readJwk(obj)
-    case _             => throw new JwtValidationException("A JWK must be a JSON object.")
-  }
+  protected def parseJwkLenient(json: String): Jwk = readJwk(Json.parse(json))
 
-  def parseJwkSet(json: String): JwkSet = Json.parse(json) \ "keys" match {
+  protected def parseJwkSetLenient(json: String): JwkSet = Json.parse(json) \ "keys" match {
     case JsDefined(JsArray(keys)) =>
-      JwtJsonCommon.readJwkSetKeys(keys.iterator.collect { case obj: JsObject => obj })(readJwk)
+      JwtJsonCommon.readJwkSetKeys(keys)(readJwk)
     case _ => throw new JwtValidationException("A JWK Set must have a [keys] array.")
   }
 
@@ -50,7 +47,12 @@ trait JwtJsonParser[H, C] extends JwtJsonCommon[JsObject, H, C] with JwtJsonImpl
   def formatJwkSet(keys: JwkSet, options: JwkFormatOptions): String =
     render(JsObject(Seq("keys" -> JsArray(keys.keys.map(jwkJson(_, options))))), options)
 
-  private def readJwk(json: JsObject): Jwk = Jwk.fromMembers(
+  private def readJwk(json: JsValue): Jwk = json match {
+    case obj: JsObject => readJwkObject(obj)
+    case _             => Jwk.notAnObject
+  }
+
+  private def readJwkObject(json: JsObject): Jwk = Jwk.fromMembers(
     name =>
       json.value.get(name).map {
         case JsString(value) => value

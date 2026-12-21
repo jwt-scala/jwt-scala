@@ -24,6 +24,9 @@ class JwtCirceJwkSpec extends munit.FunSuite {
 
   private def parseJwk(json: String): Jwk = JwtCirce.parseJwk(json)
 
+  private val lenient =
+    JwkParseOptions.lenient
+
   test("parseJwk should round trip every supported key type") {
     val keys: Seq[java.security.PublicKey] =
       Seq(rsaPublic(rsa())) ++ EcCurve.all().map(c => ecPublic(ec(c))) ++
@@ -73,12 +76,22 @@ class JwtCirceJwkSpec extends munit.FunSuite {
     }
   }
 
-  test("parseJwk should reject a key_ops that is not an array of strings") {
+  private def invalid(json: String): InvalidJwk = JwtCirce.parseJwk(json, lenient) match {
+    case jwk: InvalidJwk => jwk
+    case other           => fail(s"Expected an InvalidJwk, got $other")
+  }
+
+  private def unsupported(json: String): UnsupportedJwk = JwtCirce.parseJwk(json, lenient) match {
+    case jwk: UnsupportedJwk => jwk
+    case other               => fail(s"Expected an UnsupportedJwk, got $other")
+  }
+
+  test("parseJwk should throw for a key_ops that is not an array of strings") {
     Seq("\"verify\"", "{}", "null", "1", "[1]", "[\"verify\",2]", "[null]", "[[\"verify\"]]")
       .foreach { value =>
         assertEquals(
           intercept[JwtNonStringException](
-            parseJwk(rsaJson("k", Rfc7638Modulus, ",\"key_ops\":" + value))
+            JwtCirce.parseJwk(rsaJson("k", Rfc7638Modulus, ",\"key_ops\":" + value))
           ).key,
           "key_ops",
           value
@@ -116,48 +129,57 @@ class JwtCirceJwkSpec extends munit.FunSuite {
     Seq("[]", "\"RSA\"").foreach { json => intercept[JwtValidationException](parseJwk(json)) }
   }
 
-  test("parseJwk should reject a key type that is not supported") {
-    intercept[JwtNonSupportedAlgorithm](parseJwk("{\"kty\":\"not-a-key-type\",\"pub\":\"AAAA\"}"))
+  test("parseJwk should throw by default for keys that are unsupported or invalid") {
+    val _ = intercept[JwtNonSupportedAlgorithm](parseJwk("{\"kty\":\"not-a-key-type\"}"))
+    val _ = intercept[JwtValidationException](parseJwk(rsaJson("k", "")))
+    val _ = intercept[IllegalArgumentException](parseJwk(rsaJson("k", "!!!")))
+    val _ = intercept[InvalidKeySpecException](parseJwk(rsaJson("k", "AQAB")))
+    intercept[JwtNonSupportedCurve](
+      parseJwk("{\"kty\":\"OKP\",\"crv\":\"X25519\",\"x\":\"" + b64(new Array[Byte](32)) + "\"}")
+    )
   }
 
-  test("parseJwk should reject a missing or non string key parameter") {
+  test("parseJwkSet should keep keys that are unsupported or invalid by default") {
+    val json = "{\"keys\":[" + Seq(
+      rsaJson("ok", Rfc7638Modulus),
+      "{\"kty\":\"not-a-key-type\",\"kid\":\"foo\"}",
+      rsaJson("empty", "")
+    ).mkString(",") + "]}"
     assertEquals(
-      intercept[JwtNonStringException](parseJwk("{\"kty\":\"RSA\",\"e\":\"AQAB\"}")).key,
-      "n"
+      JwtCirce.parseJwkSet(json).keys.map(_.getClass.getSimpleName),
+      Seq("RsaJwk", "UnsupportedJwk", "InvalidJwk")
     )
+    // But not when asked to be strict
+    intercept[JwtNonSupportedAlgorithm](JwtCirce.parseJwkSet(json, JwkParseOptions.strict))
+  }
+
+  test("parseJwk should give an UnsupportedJwk for a key type that is not supported") {
+    val jwk = unsupported("{\"kty\":\"not-a-key-type\",\"pub\":\"AAAA\"}")
+    assert(jwk.errorMessage.contains("not-a-key-type"), jwk.errorMessage)
+  }
+
+  test("parseJwk should throw for a missing or non string key parameter") {
+    def key(json: String): String =
+      intercept[JwtNonStringException](JwtCirce.parseJwk(json)).key
+    assertEquals(key("{\"kty\":\"RSA\",\"e\":\"AQAB\"}"), "n")
+    assertEquals(key("{\"kty\":\"RSA\",\"n\":12345,\"e\":\"AQAB\"}"), "n")
     assertEquals(
-      intercept[JwtNonStringException](
-        parseJwk("{\"kty\":\"RSA\",\"n\":12345,\"e\":\"AQAB\"}")
-      ).key,
-      "n"
-    )
-    assertEquals(
-      intercept[JwtNonStringException](
-        parseJwk("{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"" + b64(new Array[Byte](32)) + "\"}")
-      ).key,
+      key("{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"" + b64(new Array[Byte](32)) + "\"}"),
       "y"
     )
-    assertEquals(
-      intercept[JwtNonStringException](parseJwk("{\"kty\":\"EC\",\"x\":\"AA\",\"y\":\"AA\"}")).key,
-      "crv"
-    )
-    assertEquals(
-      intercept[JwtNonStringException](
-        parseJwk(rsaJson("k", Rfc7638Modulus).replace("\"k\"", "7"))
-      ).key,
-      "kid"
-    )
+    assertEquals(key("{\"kty\":\"EC\",\"x\":\"AA\",\"y\":\"AA\"}"), "crv")
+    assertEquals(key(rsaJson("k", Rfc7638Modulus).replace("\"k\"", "7")), "kid")
   }
 
-  test("parseJwk should reject a curve that is not supported") {
+  test("parseJwk should give an UnsupportedJwk for a curve that is not supported") {
     val coordinate = b64(new Array[Byte](32))
     Seq(
       "{\"kty\":\"EC\",\"crv\":\"secp256k1\",\"x\":\"" + coordinate + "\",\"y\":\"" + coordinate + "\"}",
       "{\"kty\":\"OKP\",\"crv\":\"X25519\",\"x\":\"" + coordinate + "\"}"
-    ).foreach { json => intercept[JwtNonSupportedCurve](parseJwk(json)) }
+    ).foreach { json => unsupported(json) }
   }
 
-  test("parseJwk should reject coordinates that are not of the fixed length") {
+  test("parseJwk should give an InvalidJwk for coordinates that are not of the fixed length") {
     val key = Jwk.fromPublicKey(ecPublic(ec(EcCurve.P256))).asInstanceOf[EcJwk]
     def json(x: String, y: String) =
       "{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"" + x + "\",\"y\":\"" + y + "\"}"
@@ -168,25 +190,23 @@ class JwtCirceJwkSpec extends munit.FunSuite {
       json(key.x, long),
       "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"" + b64(new Array[Byte](31)) + "\"}",
       "{\"kty\":\"OKP\",\"crv\":\"Ed448\",\"x\":\"" + b64(new Array[Byte](32)) + "\"}"
-    ).foreach { json => intercept[JwtValidationException](parseJwk(json)) }
+    ).foreach { json => invalid(json) }
   }
 
-  test("parseJwk should reject a point that is not on the curve") {
+  test("parseJwk should give an InvalidJwk for a point that is not on the curve") {
     val key = ecPublic(ec(EcCurve.P384))
     Seq(
       ecJson(EcCurve.P384, key.getW.getAffineX, key.getW.getAffineY.add(BigInteger.ONE)),
       ecJson(EcCurve.P256, BigInteger.ONE, BigInteger.ONE)
-    ).foreach { json => intercept[JwtValidationException](parseJwk(json)) }
+    ).foreach { json => invalid(json) }
   }
 
-  test("parseJwk should let the exception of a malformed base64url parameter propagate") {
-    Seq("!!!", "a+b/").foreach { n =>
-      intercept[IllegalArgumentException](parseJwk(rsaJson("k", n)))
-    }
+  test("parseJwk should give an InvalidJwk for a malformed base64url parameter") {
+    Seq("!!!", "a+b/").foreach { n => invalid(rsaJson("k", n)) }
   }
 
-  test("parseJwk should reject empty parameters") {
-    intercept[JwtValidationException](parseJwk(rsaJson("k", "")))
+  test("parseJwk should give an InvalidJwk for empty parameters") {
+    val _ = invalid(rsaJson("k", ""))
   }
 
   test("parseJwk should give equal OKP keys for two spellings of the same key") {
@@ -200,14 +220,17 @@ class JwtCirceJwkSpec extends munit.FunSuite {
     assertEquals(parsed.thumbprint.base64Url, Rfc8037Ed25519Thumbprint)
   }
 
-  test("parseJwk should fail with the exception of the JDK for an RSA key it refuses") {
-    intercept[InvalidKeySpecException](parseJwk(rsaJson("k", "AQAB")))
+  test("parseJwk should give an InvalidJwk for an RSA key the JDK refuses") {
+    val _ = invalid(rsaJson("k", "AQAB"))
   }
 
-  test("parseJwkSet should skip an RSA key the JDK refuses") {
+  test("parseJwkSet should keep an RSA key the JDK refuses as an InvalidJwk") {
     val json =
       "{\"keys\":[" + rsaJson("refused", "AQAB") + "," + rsaJson("ok", Rfc7638Modulus) + "]}"
-    assertEquals(JwtCirce.parseJwkSet(json).keys.map(_.keyId), Seq(Some("ok")))
+    val keys = JwtCirce.parseJwkSet(json, lenient).keys
+    assertEquals(keys.map(_.keyId), Seq(Some("refused"), Some("ok")))
+    assert(keys.head.isInstanceOf[InvalidJwk])
+    assert(keys(1).isInstanceOf[RsaJwk])
   }
 
   private val compactWithPrivate =
@@ -236,50 +259,81 @@ class JwtCirceJwkSpec extends munit.FunSuite {
       "{\"kty\":\"EC\",\"crv\":\"P-256\",\"kid\":\"short\",\"x\":\"" + short + "\",\"y\":\"" + short + "\"}",
       offCurve.replace("{", "{\"kid\":\"off-curve\","),
       rsaJson("bad-n", "!!!"),
-      "{\"kid\":\"no-kty\"}",
       "\"a string\"",
       "42",
-      "null",
-      "{\"kty\":\"RSA\",\"kid\":\"no-n\",\"e\":\"AQAB\"}"
+      "null"
     ).mkString(",") + "]}"
   }
 
-  test("parseJwkSet should keep the usable keys and skip the others") {
-    val set = JwtCirce.parseJwkSet(jwksFixture)
-    assertEquals(set.keys.map(_.keyId), Seq(Some("rsa-1"), Some("rsa-2"), Some("ec-1")))
-    assertEquals(set.keys.map(_.getClass.getSimpleName), Seq("RsaJwk", "RsaJwk", "EcJwk"))
+  test("parseJwkSet should keep the keys that are not usable as such, and what is not an object") {
+    val set = JwtCirce.parseJwkSet(jwksFixture, lenient)
+    assertEquals(
+      set.keys.map(_.getClass.getSimpleName),
+      Seq(
+        "RsaJwk",
+        "RsaJwk",
+        "EcJwk",
+        "UnsupportedJwk",
+        "UnsupportedJwk",
+        "UnsupportedJwk",
+        "InvalidJwk",
+        "InvalidJwk",
+        "InvalidJwk",
+        "InvalidJwk",
+        "InvalidJwk",
+        "InvalidJwk"
+      )
+    )
+    assertEquals(
+      set.keys.take(3).map(_.keyId) ++ set.keys.drop(3).map(_.keyId),
+      Seq(Some("rsa-1"), Some("rsa-2"), Some("ec-1")) ++ Seq(
+        Some("hmac"),
+        Some("x25519"),
+        Some("k1"),
+        Some("short"),
+        Some("off-curve"),
+        Some("bad-n"),
+        None,
+        None,
+        None
+      )
+    )
     assertEquals(set.find("rsa-1").map(_.algorithm), Some(Some("RS256")))
     assertEquals(set.find("rsa-1").map(_.use), Some(Some(JwkUse.Signature)))
     assertEquals(set.find("rsa-1").map(_.thumbprint.base64Url), Some(Rfc7638Thumbprint))
-    assertEquals(set.find("hmac"), None)
-    assertEquals(set.find("x25519"), None)
+    assert(set.find("hmac").exists(_.isInstanceOf[UnsupportedJwk]))
+    assert(set.find("x25519").exists(_.isInstanceOf[UnsupportedJwk]))
   }
 
-  test("parseJwkSet should skip keys that fail with any exception and keep the good one") {
+  test("parseJwkSet should not throw for keys that fail with any exception") {
     val good = Jwk.fromPublicKey(rsaPublic(rsa()), Some("good"))
     val json = "{\"keys\":[" + Seq(
       rsaJson("bad-base64", "!!!"),
       rsaJson("bad-empty", ""),
-      "{\"kty\":\"RSA\",\"kid\":\"no-n\",\"e\":\"AQAB\"}",
       good.toJson
     ).mkString(",") + "]}"
-    assertEquals(JwtCirce.parseJwkSet(json), JwkSet(Seq(good)))
+    val keys = JwtCirce.parseJwkSet(json, lenient).keys
+    assertEquals(keys.map(_.keyId), Seq(Some("bad-base64"), Some("bad-empty"), Some("good")))
+    assertEquals(keys.last, good)
+    assertEquals(keys.count(_.isInstanceOf[InvalidJwk]), 2)
   }
 
-  test("parseJwkSet should skip the keys whose key_ops is malformed") {
-    val json = "{\"keys\":[" + Seq(
-      rsaJson("ok", Rfc7638Modulus, ",\"key_ops\":[\"verify\"]"),
+  test("parseJwkSet should keep a key that is not well formed as invalid, and throw when strict") {
+    Seq(
+      "{\"kid\":\"no-kty\"}",
+      "{\"kty\":\"RSA\",\"kid\":\"no-n\",\"e\":\"AQAB\"}",
       rsaJson("bad-string", Rfc7638Modulus, ",\"key_ops\":\"verify\""),
-      rsaJson("bad-item", Rfc7638Modulus, ",\"key_ops\":[\"verify\",1]"),
-      rsaJson("none", Rfc7638Modulus)
-    ).mkString(",") + "]}"
-    val set = JwtCirce.parseJwkSet(json)
-    assertEquals(set.keys.map(_.keyId), Seq(Some("ok"), Some("none")))
-    assertEquals(set.keys.map(_.keyOperations), Seq(Some(Set("verify")), None))
+      rsaJson("bad-item", Rfc7638Modulus, ",\"key_ops\":[\"verify\",1]")
+    ).foreach { bad =>
+      val json = "{\"keys\":[" + rsaJson("ok", Rfc7638Modulus) + "," + bad + "]}"
+      val keys = JwtCirce.parseJwkSet(json).keys
+      assertEquals(keys.map(_.getClass.getSimpleName), Seq("RsaJwk", "InvalidJwk"))
+      intercept[JwtNonStringException](JwtCirce.parseJwkSet(json, JwkParseOptions.strict))
+    }
   }
 
   test("parseJwkSet should read private members but never write them with toJson") {
-    val set = JwtCirce.parseJwkSet(jwksFixture)
+    val set = JwtCirce.parseJwkSet(jwksFixture, lenient)
     assert(set.find("rsa-2").exists(_.asInstanceOf[AsymmetricJwk].privateKey.isDefined))
     val json = set.toJson
     assert(!json.contains("\"d\""), json)
@@ -287,7 +341,10 @@ class JwtCirceJwkSpec extends munit.FunSuite {
   }
 
   test("parseJwkSet should round trip through toJson") {
-    val set = JwtCirce.parseJwkSet(jwksFixture)
+    // The JSON of a key that is unusable has none of its parameters, so it is not read back
+    val set = JwkSet(
+      JwtCirce.parseJwkSet(jwksFixture, lenient).keys.filterNot(_.isInstanceOf[UnusableJwk])
+    )
     assertEquals(JwtCirce.parseJwkSet(set.toJson).keys.map(_.toJson), set.keys.map(_.toJson))
     val all = JwkSet(
       Seq(
