@@ -57,20 +57,22 @@ trait JwtJson4sCommon[H, C] extends JwtJsonCommon[JObject, H, C] {
 
   protected def readJwk(json: JValue): Jwk = json match {
     case obj: JObject => readJwkObject(obj)
-    case _            => throw new JwtValidationException("A JWK must be a JSON object.")
+    case _            => Jwk.notAnObject
   }
 
   protected def readJwkSet(json: JValue): JwkSet = {
     val keys = json match {
-      case JObject(fields) => fields.collectFirst { case ("keys", JArray(keys)) => keys }
-      case _               => None
+      case JObject(fields) =>
+        fields.reverse.collectFirst { case ("keys", value) => value }.collect { case JArray(keys) =>
+          keys
+        }
+      case _ => None
     }
     JwtJsonCommon.readJwkSetKeys(
       keys
         .getOrElse(throw new JwtValidationException("A JWK Set must have a [keys] array."))
         .iterator
-        .collect { case key: JObject => key }
-    )(readJwkObject)
+    )(readJwk)
   }
 
   protected def jwkJson(jwk: Jwk, options: JwkFormatOptions): JObject = JObject(
@@ -87,14 +89,18 @@ trait JwtJson4sCommon[H, C] extends JwtJsonCommon[JObject, H, C] {
   protected def jwkSetJson(keys: JwkSet, options: JwkFormatOptions): JObject =
     JObject("keys" -> JArray(keys.keys.map(jwkJson(_, options)).toList))
 
+  // RFC 7517 has the last of the duplicate members of an object be the one that counts
+  private def lastMember(json: JObject, name: String): Option[JValue] =
+    json.obj.reverseIterator.collectFirst { case (`name`, value) => value }
+
   private def readJwkObject(json: JObject): Jwk = Jwk.fromMembers(
     name =>
-      json.obj.collectFirst { case (`name`, value) => value }.map {
+      lastMember(json, name).map {
         case JString(value) => value
         case _              => throw new JwtNonStringException(name)
       },
     name =>
-      json.obj.collectFirst { case (`name`, value) => value }.map {
+      lastMember(json, name).map {
         case JArray(elements) =>
           val strings = elements.collect { case JString(value) => value }
           if (strings.length == elements.length) strings

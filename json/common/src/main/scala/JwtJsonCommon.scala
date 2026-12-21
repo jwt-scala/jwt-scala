@@ -3,7 +3,7 @@ package pdi.jwt
 import java.security.{Key, PrivateKey, PublicKey}
 import javax.crypto.SecretKey
 import scala.collection.IterableOnce
-import scala.util.Try
+import scala.util.{Failure, Try}
 
 import pdi.jwt.algorithms.*
 import pdi.jwt.exceptions.{
@@ -16,9 +16,9 @@ import pdi.jwt.exceptions.{
 
 object JwtJsonCommon {
 
-  /** Read each candidate once, keeping usable keys in input order. */
+  /** Read each candidate once, in input order. */
   private[jwt] def readJwkSetKeys[J](keys: IterableOnce[J])(readKey: J => Jwk): JwkSet =
-    JwkSet(keys.iterator.flatMap(key => Try(readKey(key)).toOption).toList)
+    JwkSet(keys.iterator.map(readKey).toList)
 }
 
 trait JwtJsonCommon[J, H, C] extends JwtCore[H, C] {
@@ -219,37 +219,86 @@ trait JwtJsonCommon[J, H, C] extends JwtCore[H, C] {
   def decodeJson(token: String, key: PublicKey): Try[J] =
     decodeJson(token, key, JwtOptions.DEFAULT)
 
+  /** Parse a JWK document, keeping a key that is not supported or invalid as an [[UnsupportedJwk]]
+    * or an [[InvalidJwk]], and a document that is not a JSON object as an [[InvalidJwk]].
+    */
+  protected def parseJwkLenient(json: String): Jwk
+
+  /** Parse a JWK Set document, keeping the keys that are not supported or invalid, see
+    * [[parseJwkLenient]]. An entry of the `keys` array that is not a JSON object is an
+    * [[InvalidJwk]].
+    */
+  protected def parseJwkSetLenient(json: String): JwkSet
+
+  /** Parse a JWK with [[JwkParseOptions.strict]]: a key that is invalid or not supported throws. */
+  final def parseJwk(json: String): Jwk = parseJwk(json, JwkParseOptions.strict)
+
+  /** Parse a JWK Set with [[JwkParseOptions.lenient]]: a key that is invalid or not supported is
+    * kept, as an [[InvalidJwk]] or an [[UnsupportedJwk]], and fails with the reason when it is
+    * selected by `decodeWithJwks`.
+    */
+  final def parseJwkSet(json: String): JwkSet = parseJwkSet(json, JwkParseOptions.lenient)
+
   /** Parse a JWK of the `RSA`, `EC`, `OKP`, `AKP` (ML-DSA) or `oct` key type. Private members such
     * as `d`, `p` or `q` are read into the `privateKey` of the key when `d` is present, and the `k`
-    * member of an `oct` key is its secret key. If the document is not valid JSON, the parse error
-    * of the JSON library is let through.
+    * member of an `oct` key is its secret key.
+    *
+    * A key that is not supported, or that can not be read, throws, unless `options` accept it: it
+    * is then an [[UnsupportedJwk]] or an [[InvalidJwk]], which carry the error message and the
+    * `kid`, `alg`, `kty`, `use` and `key_ops` members that could be read. A key can not be read
+    * when a member that is required is missing or is not of the right type, or when its
+    * cryptographic material is not valid, see [[JwkParseOptions]]. A document that is not a JSON
+    * object is an [[InvalidJwk]] too.
+    *
+    * If a member is repeated in the document, the last one is used, as RFC 7517 section 4 allows.
+    * Members that are not understood are ignored.
     *
     * Parsing the output of `Jwk.toJson` does not work for an `oct` key, as it has no `k`.
     *
-    * @throws pdi.jwt.exceptions.JwtValidationException
-    *   if the document is not a JSON object, or a key parameter, such as the `k` of an `oct` key,
-    *   is empty, has the wrong length or is a point that is not on the curve, or the private key is
-    *   not the one of the public key
     * @throws pdi.jwt.exceptions.JwtNonStringException
-    *   if a member, such as the `k` of an `oct` key, is missing or is not a string, if the private
-    *   members of an `RSA` key are partial, or `key_ops` is not an array of strings
+    *   if a member, such as the `kty`, `kid`, `key_ops` or the `k` of an `oct` key, is missing or
+    *   has the wrong type, or the private members of an `RSA` key are partial, when rejected
     * @throws pdi.jwt.exceptions.JwtNonSupportedAlgorithm
-    *   if the key type is not `RSA`, `EC`, `OKP`, `AKP` (ML-DSA) or `oct`
+    *   if the key type is not `RSA`, `EC`, `OKP`, `AKP` (ML-DSA) or `oct`, when rejected
     * @throws pdi.jwt.exceptions.JwtNonSupportedCurve
-    *   if the curve is not supported
+    *   if the curve is not supported, when rejected
+    * @throws pdi.jwt.exceptions.JwtValidationException
+    *   if the document is not a JSON object, or a key parameter is empty, has the wrong length or
+    *   is a point that is not on the curve, or the private key is not the one of the public key,
+    *   when rejected
     * @throws java.lang.IllegalArgumentException
-    *   if a key parameter is not valid base64url
+    *   if a key parameter is not valid base64url, when rejected
+    * @throws java.lang.Exception
+    *   the parse error of the JSON library if the document is not valid JSON
     */
-  def parseJwk(json: String): Jwk
+  final def parseJwk(json: String, options: JwkParseOptions): Jwk =
+    checkParsed(parseJwkLenient(json), options)
 
-  /** Parse a JWK Set. As per RFC 7517 section 5, keys that are not usable are skipped, such as an
-    * `oct` key without its `k`, which the output of `JwkSet.toJson` does not have. If the document
-    * is not valid JSON, the parse error of the JSON library is let through.
+  /** Parse a JWK Set. RFC 7517 section 5 has implementations ignore the keys of a set that use a
+    * `kty` that they do not understand, that are missing required members or that have values that
+    * are out of the supported ranges. Unless `options` reject them, such keys are kept as an
+    * [[UnsupportedJwk]] or an [[InvalidJwk]], see
+    * [[parseJwk(json:String,options:pdi\.jwt\.JwkParseOptions)*]], which never match a token but
+    * explain why when selected. An entry of the `keys` array that is not a JSON object is an
+    * [[InvalidJwk]] too. When they are rejected, the exception of the first such key is thrown. The
+    * last of a repeated member is used, and the members of the set that are not understood are
+    * ignored. If the document is not valid JSON, the parse error of the JSON library is let
+    * through.
     *
     * @throws pdi.jwt.exceptions.JwtValidationException
     *   if the document has no `keys` array
     */
-  def parseJwkSet(json: String): JwkSet
+  final def parseJwkSet(json: String, options: JwkParseOptions): JwkSet = {
+    val set = parseJwkSetLenient(json)
+    set.keys.foreach(checkParsed(_, options))
+    set
+  }
+
+  private def checkParsed(jwk: Jwk, options: JwkParseOptions): Jwk = jwk match {
+    case invalid: InvalidJwk if options.rejectInvalid             => throw invalid.cause
+    case unsupported: UnsupportedJwk if options.rejectUnsupported => throw unsupported.cause
+    case other                                                    => other
+  }
 
   /** Write a JWK as a JSON object, with the members of `Jwk.toJson`. The private key of the JWK, if
     * any, is only written when `options` include it, see [[JwkFormatOptions.withIncludePrivate]].
@@ -275,8 +324,10 @@ trait JwtJsonCommon[J, H, C] extends JwtCore[H, C] {
   /** Decode a token verified with a key of the set that has the `kid` of its header.
     *
     * As kid values need not be unique in a set (RFC 7517 section 4.5), the first key with the `kid`
-    * that is usable for the token is selected. If none is, the failure is the one of the first key
-    * with the `kid`.
+    * that is usable for the token is selected. If none is, the failure is the reason the key is not
+    * usable when only one key has the `kid`, and otherwise says that multiple keys matched but none
+    * were candidates, listing the reason for each. A key that could not be parsed, see
+    * [[UnsupportedJwk]] and [[InvalidJwk]], is never usable and its reason is its error message.
     *
     * The key must agree with the algorithm: `RS*` with an RSA key, `ES256`, `ES384` and `ES512`
     * with an EC key on P-256, P-384 and P-521, `EdDSA` with an OKP key, `ML-DSA-*` with the AKP key
@@ -327,6 +378,8 @@ trait JwtJsonCommon[J, H, C] extends JwtCore[H, C] {
           algorithms.collect { case algorithm: JwtHmacAlgorithm => algorithm },
           options
         )
+      case jwk: UnusableJwk =>
+        Failure(new JwtValidationException(jwk.errorMessage))
     }
 
   def decodeWithJwks(token: String, keys: JwkSet, algorithms: Seq[JwtAlgorithm]): Try[C] =
@@ -349,13 +402,22 @@ trait JwtJsonCommon[J, H, C] extends JwtCore[H, C] {
     )
     val candidates = keys.findAll(keyId)
     if (candidates.isEmpty) throw new JwtUnknownKeyIdException(keyId)
-    candidates
-      .find(unusableReason(_, algorithm).isEmpty)
-      .getOrElse(throw new JwtValidationException(unusableReason(candidates.head, algorithm).get))
+    candidates.find(unusableReason(_, algorithm).isEmpty).getOrElse {
+      val reasons = candidates.flatMap(unusableReason(_, algorithm))
+      reasons match {
+        case single :: Nil => throw new JwtValidationException(single)
+        case _             =>
+          throw new JwtValidationException(
+            s"Multiple keys matched the key id (kid) [$keyId] but none of them were candidates for the token: " +
+              reasons.zipWithIndex.map { case (reason, i) => s"(${i + 1}) $reason" }.mkString(" ")
+          )
+      }
+    }
   }
 
   private def unusableReason(jwk: Jwk, algorithm: JwtAlgorithm): Option[String] =
-    if (!jwk.isCompatibleWith(algorithm))
+    if (jwk.isInstanceOf[UnusableJwk]) Some(jwk.asInstanceOf[UnusableJwk].errorMessage)
+    else if (!jwk.isCompatibleWith(algorithm))
       Some("The type or curve of the key doesn't match the algorithm.")
     else if (jwk.use.contains(JwkUse.Encryption))
       Some("The key is meant for encryption, not for signatures.")

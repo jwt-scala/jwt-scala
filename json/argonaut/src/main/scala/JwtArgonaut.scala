@@ -17,16 +17,14 @@ trait JwtArgonautParser[H, C] extends JwtJsonCommon[Json, H, C] {
     .filterNot(_ == "none")
     .map(JwtAlgorithm.fromString)
 
-  def parseJwk(json: String): Jwk = readJwk(
-    parse(json).obj.getOrElse(throw new JwtValidationException("A JWK must be a JSON object."))
-  )
+  protected def parseJwkLenient(json: String): Jwk = readJwk(parse(json))
 
-  def parseJwkSet(json: String): JwkSet = {
+  protected def parseJwkSetLenient(json: String): JwkSet = {
     val keys = parse(json)
       .field("keys")
       .flatMap(_.array)
       .getOrElse(throw new JwtValidationException("A JWK Set must have a [keys] array."))
-    JwtJsonCommon.readJwkSetKeys(keys.iterator.flatMap(_.obj))(readJwk)
+    JwtJsonCommon.readJwkSetKeys(keys)(readJwk)
   }
 
   private def jwkJson(jwk: Jwk, options: JwkFormatOptions): Json = Json.jObjectFields(
@@ -51,7 +49,9 @@ trait JwtArgonautParser[H, C] extends JwtJsonCommon[Json, H, C] {
       options
     )
 
-  private def readJwk(json: JsonObject): Jwk = Jwk.fromMembers(
+  private def readJwk(json: Json): Jwk = json.obj.fold(Jwk.notAnObject)(readJwkObject)
+
+  private def readJwkObject(json: JsonObject): Jwk = Jwk.fromMembers(
     name => json(name).map(_.string.getOrElse(throw new JwtNonStringException(name))),
     name =>
       json(name).map { value =>

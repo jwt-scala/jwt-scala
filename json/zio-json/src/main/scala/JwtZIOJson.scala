@@ -22,17 +22,14 @@ trait JwtZIOJsonParser[H, C] extends JwtJsonCommon[Json, H, C] {
       .filterNot(_ == "none")
       .map(JwtAlgorithm.fromString)
 
-  def parseJwk(json: String): Jwk = parse(json) match {
-    case obj: Json.Obj => readJwk(obj)
-    case _             => throw new JwtValidationException("A JWK must be a JSON object.")
-  }
+  protected def parseJwkLenient(json: String): Jwk = readJwk(parse(json))
 
-  def parseJwkSet(json: String): JwkSet = {
+  protected def parseJwkSetLenient(json: String): JwkSet = {
     val keys = parse(json).asObject
-      .flatMap(_.get("keys"))
+      .flatMap(lastMember(_, "keys"))
       .flatMap(_.asArray)
       .getOrElse(throw new JwtValidationException("A JWK Set must have a [keys] array."))
-    JwtJsonCommon.readJwkSetKeys(keys.iterator.collect { case key: Json.Obj => key })(readJwk)
+    JwtJsonCommon.readJwkSetKeys(keys)(readJwk)
   }
 
   private def jwkJson(jwk: Jwk, options: JwkFormatOptions): Json.Obj = Json.Obj(
@@ -57,14 +54,23 @@ trait JwtZIOJsonParser[H, C] extends JwtJsonCommon[Json, H, C] {
       options
     )
 
-  private def readJwk(json: Json.Obj): Jwk = Jwk.fromMembers(
+  private def readJwk(json: Json): Jwk = json match {
+    case obj: Json.Obj => readJwkObject(obj)
+    case _             => Jwk.notAnObject
+  }
+
+  // RFC 7517 has the last of the duplicate members of an object be the one that counts
+  private def lastMember(json: Json.Obj, name: String): Option[Json] =
+    json.fields.reverseIterator.collectFirst { case (`name`, value) => value }
+
+  private def readJwkObject(json: Json.Obj): Jwk = Jwk.fromMembers(
     name =>
-      json.get(name).map {
+      lastMember(json, name).map {
         case Json.Str(value) => value
         case _               => throw new JwtNonStringException(name)
       },
     name =>
-      json.get(name).map {
+      lastMember(json, name).map {
         case Json.Arr(elements) =>
           val strings = elements.collect { case Json.Str(value) => value }
           if (strings.length == elements.length) strings.toList

@@ -8,7 +8,27 @@ import sbt.Tests.*
 import sbt.{given, *}
 
 // The last release that binary compatibility is checked against, see mimaReportBinaryIssues
-val previousVersion = "12.0.1"
+val previousVersion = "12.1.0"
+
+// parseJwk and parseJwkSet of a JSON backend are now final, and inherited from JwtJsonCommon, see
+// parseJwkLenient. Give the fully qualified names of the parser trait and of the class or object
+// that mixes it in.
+def jwkParseFilters(names: String*): Seq[ProblemFilter] = names.flatMap { name =>
+  Seq(
+    ProblemFilters.exclude[NewMixinForwarderProblem](
+      s"$name.parseJwk(java.lang.String)pdi.jwt.Jwk"
+    ),
+    ProblemFilters.exclude[NewMixinForwarderProblem](
+      s"$name.parseJwkSet(java.lang.String)pdi.jwt.JwkSet"
+    ),
+    ProblemFilters.exclude[FinalMethodProblem](
+      s"$name.parseJwk(java.lang.String)pdi.jwt.Jwk"
+    ),
+    ProblemFilters.exclude[FinalMethodProblem](
+      s"$name.parseJwkSet(java.lang.String)pdi.jwt.JwkSet"
+    )
+  )
+}
 
 val scala213 = "2.13.18"
 val scala3 = "3.3.9"
@@ -218,6 +238,13 @@ lazy val jsonCommon = crossProject(JSPlatform, JVMPlatform, NativePlatform)
       ),
       ProblemFilters.exclude[ReversedMissingMethodProblem](
         "pdi.jwt.JwtJsonCommon.formatJwkSet(pdi.jwt.JwkSet,pdi.jwt.JwkFormatOptions)java.lang.String"
+      ),
+      // Deliberately abstract: every JSON backend must read JWKs, keeping the keys it can not use
+      ProblemFilters.exclude[ReversedMissingMethodProblem](
+        "pdi.jwt.JwtJsonCommon.parseJwkLenient(java.lang.String)pdi.jwt.Jwk"
+      ),
+      ProblemFilters.exclude[ReversedMissingMethodProblem](
+        "pdi.jwt.JwtJsonCommon.parseJwkSetLenient(java.lang.String)pdi.jwt.JwkSet"
       )
     )
   )
@@ -229,6 +256,7 @@ lazy val playJson = project
   .in(file("json/play-json"))
   .settings(
     name := "jwt-play-json",
+    mimaBinaryIssueFilters ++= jwkParseFilters("pdi.jwt.JwtJsonParser", "pdi.jwt.JwtJson"),
     libraryDependencies += Libs.playJson
   )
   .dependsOn(jsonCommon.jvm % "compile->compile;test->test")
@@ -238,6 +266,7 @@ lazy val circe = crossProject(JSPlatform, JVMPlatform, NativePlatform)
   .in(file("json/circe"))
   .settings(
     name := "jwt-circe",
+    mimaBinaryIssueFilters ++= jwkParseFilters("pdi.jwt.JwtCirceParser", "pdi.jwt.JwtCirce"),
     libraryDependencies ++= Seq(
       Libs.circeCore,
       Libs.circeJawn,
@@ -254,6 +283,7 @@ lazy val upickle = crossProject(JSPlatform, JVMPlatform, NativePlatform)
   .in(file("json/upickle"))
   .settings(
     name := "jwt-upickle",
+    mimaBinaryIssueFilters ++= jwkParseFilters("pdi.jwt.JwtUpickleParser", "pdi.jwt.JwtUpickle"),
     libraryDependencies += Libs.upickle
   )
   .jsSettings(commonJsSettings)
@@ -264,6 +294,7 @@ lazy val zioJson = project
   .in(file("json/zio-json"))
   .settings(
     name := "jwt-zio-json",
+    mimaBinaryIssueFilters ++= jwkParseFilters("pdi.jwt.JwtZIOJsonParser", "pdi.jwt.JwtZIOJson"),
     libraryDependencies += Libs.zioJson
   )
   .dependsOn(jsonCommon.jvm % "compile->compile;test->test")
@@ -280,6 +311,7 @@ lazy val json4sNative = project
   .in(file("json/json4s-native"))
   .settings(
     name := "jwt-json4s-native",
+    mimaBinaryIssueFilters ++= jwkParseFilters("pdi.jwt.JwtJson4sParser", "pdi.jwt.JwtJson4s"),
     libraryDependencies += Libs.json4sNative
   )
   .dependsOn(json4sCommon % "compile->compile;test->test")
@@ -288,6 +320,7 @@ lazy val json4sJackson = project
   .in(file("json/json4s-jackson"))
   .settings(
     name := "jwt-json4s-jackson",
+    mimaBinaryIssueFilters ++= jwkParseFilters("pdi.jwt.JwtJson4sParser", "pdi.jwt.JwtJson4s"),
     libraryDependencies += Libs.json4sJackson
   )
   .dependsOn(json4sCommon % "compile->compile;test->test")
@@ -296,6 +329,7 @@ lazy val argonaut = project
   .in(file("json/argonaut"))
   .settings(
     name := "jwt-argonaut",
+    mimaBinaryIssueFilters ++= jwkParseFilters("pdi.jwt.JwtArgonautParser", "pdi.jwt.JwtArgonaut"),
     libraryDependencies += Libs.argonaut
   )
   .dependsOn(jsonCommon.jvm % "compile->compile;test->test")
