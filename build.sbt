@@ -366,7 +366,7 @@ lazy val playFramework = project
   .in(file("play"))
   .settings(
     name := "jwt-play",
-    libraryDependencies ++= Seq(Libs.play, Libs.playTest, Libs.guice),
+    libraryDependencies ++= Seq(Libs.play, Libs.playTest),
     Test / testGrouping := Def.uncached {
       groupPlayTest((Test / definedTests).value)
     }
