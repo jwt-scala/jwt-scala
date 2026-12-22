@@ -130,7 +130,7 @@ addCommandAlias("test-core", "coreJVM/Test/testFull")
 addCommandAlias("test-json-jvm", testAllCmd(jsonJvmProjects))
 addCommandAlias("test-play", "playFramework/Test/testFull")
 addCommandAlias("test-js", testAllCmd(jsProjects))
-addCommandAlias("test-native", testAllCmd(nativeProjects))
+addCommandAlias("test-native", nativeProjects.map(p => s"$p/Test/testFull").mkString(";", ";", ""))
 addCommandAlias("testAll", allProjects.map(p => p + "/Test/testFull").mkString(";", ";", ""))
 
 addCommandAlias("format", "all scalafmtAll scalafmtSbt")

@@ -10,7 +10,7 @@ env:
   SCALA213: 2.13.18
   SCALA3: 3.3.9
   COURSIER_MIRRORS: ${{ github.workspace }}/.github/coursier-mirror.properties
-  SBT_OPTS: -Dcoursier.parallel-download-count=2
+  SBT_OPTS: -Xmx4G -Dcoursier.parallel-download-count=2
 
 jobs:
   linting:
