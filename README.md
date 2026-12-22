@@ -39,7 +39,7 @@ Check [ECDSA samples](https://jwt-scala.github.io/jwt-scala/jwt-core-jwt-ecdsa.h
 ## Security concerns
 
 This lib doesn't want to impose anything, that's why, by default, a JWT claim is totally empty. That said, you should always add an `issuedAt` attribute to it, probably using `claim.issuedNow`.
-The reason is that even HTTPS isn't perfect and having always the same chunk of data transfered can be of a big help to crack it. Generating a slightly different token at each request is way better even if it adds a bit of payload to the response.
+The reason is that even HTTPS isn't perfect and having always the same chunk of data transferred can be of a big help to crack it. Generating a slightly different token at each request is way better even if it adds a bit of payload to the response.
 If you are using a session timeout through the `expiration` attribute which is extended at each request, that's fine too. I can't find the article I read about that vulnerability but if someone has some resources about the topic, I would be glad to link them.
 
 ## License
