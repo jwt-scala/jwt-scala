@@ -1,120 +1,174 @@
 package pdi.jwt
 
-/** Minimal, zero-dependency iterative scanner for top-level members of a JSON object.
+/** Minimal, zero-dependency scanner for top-level fields of a JSON object.
   *
-  * Extracts string and integer values from top-level keys and reconstructs objects with selected
-  * members removed, without parsing nested values into a JSON AST.
+  * Parses top-level members into a shallow [[JwtJsonScanner.JsonObject]] where string and integer
+  * values are typed and nested objects/arrays are kept as opaque raw slices, avoiding recursion and
+  * full AST allocation.
   */
 private[jwt] object JwtJsonScanner {
 
-  final case class Member(
-      key: String,
-      memberStart: Int,
-      memberEnd: Int,
-      valueStart: Int,
-      valueEnd: Int
-  ) {
-    def isString(json: String): Boolean =
-      json.charAt(valueStart) == '"'
+  sealed trait JsonValue {
+    def raw: String
+  }
+  final case class JsonString(value: String, raw: String) extends JsonValue
+  final case class JsonLong(value: Long, raw: String) extends JsonValue
+  final case class JsonOther(raw: String) extends JsonValue
 
-    def isLong(json: String): Boolean =
-      json.substring(valueStart, valueEnd).toLongOption.isDefined
+  final case class JsonField(key: String, rawMember: String, value: JsonValue)
+
+  final case class JsonObject(fields: List[JsonField]) {
+    def string(key: String): Option[String] =
+      fields.collectFirst { case JsonField(`key`, _, JsonString(v, _)) => v }
+
+    def long(key: String): Option[Long] =
+      fields.collectFirst { case JsonField(`key`, _, JsonLong(v, _)) => v }
+
+    def without(drop: JsonField => Boolean): String =
+      fields.filterNot(drop).map(_.rawMember).mkString("{", ",", "}")
+  }
+
+  def parseObject(json: String): Option[JsonObject] =
+    new Cursor(json).readObject()
+
+  def extractString(json: String, key: String): Option[String] =
+    parseObject(json).flatMap(_.string(key))
+
+  def extractLong(json: String, key: String): Option[Long] =
+    parseObject(json).flatMap(_.long(key))
+
+  def filterObject(json: String)(drop: JsonField => Boolean): String =
+    parseObject(json).fold(json)(_.without(drop))
+
+  final private class Cursor(s: String) {
+    private var pos: Int = 0
+
+    private def hasNext: Boolean = pos < s.length
+    private def peek: Char = s.charAt(pos)
+
+    private def skipWs(): Unit =
+      while (pos < s.length && isWs(s.charAt(pos))) pos += 1
+
+    private def consume(expected: Char): Boolean =
+      if (pos < s.length && s.charAt(pos) == expected) {
+        pos += 1
+        true
+      } else false
+
+    private def readString(): Option[String] = {
+      if (!consume('"')) return None
+      val start = pos
+      while (pos < s.length) {
+        val c = s.charAt(pos)
+        if (c == '"') {
+          val end = pos
+          pos += 1
+          return Some(unescapeJson(s, start, end))
+        }
+        pos += (if (c == '\\') 2 else 1)
+      }
+      None
+    }
+
+    private def skipString(): Boolean = {
+      if (!consume('"')) return false
+      while (pos < s.length) {
+        val c = s.charAt(pos)
+        if (c == '"') {
+          pos += 1
+          return true
+        }
+        pos += (if (c == '\\') 2 else 1)
+      }
+      false
+    }
+
+    private def skipNested(): Boolean = {
+      var depth = 0
+      while (pos < s.length) {
+        s.charAt(pos) match {
+          case '"' =>
+            if (!skipString()) return false
+          case '{' | '[' =>
+            depth += 1
+            pos += 1
+          case '}' | ']' =>
+            depth -= 1
+            pos += 1
+            if (depth == 0) return true
+          case _ =>
+            pos += 1
+        }
+      }
+      false
+    }
+
+    private def readValue(): Option[JsonValue] = {
+      if (!hasNext) return None
+      val start = pos
+      peek match {
+        case '"' =>
+          readString().map(decoded => JsonString(decoded, s.substring(start, pos)))
+        case '{' | '[' =>
+          if (skipNested()) Some(JsonOther(s.substring(start, pos))) else None
+        case _ =>
+          while (pos < s.length && !isDelimiter(s.charAt(pos))) pos += 1
+          if (pos == start) None
+          else {
+            val raw = s.substring(start, pos)
+            Some(raw.toLongOption.fold[JsonValue](JsonOther(raw))(JsonLong(_, raw)))
+          }
+      }
+    }
+
+    private def readField(): Option[JsonField] = {
+      val memberStart = pos
+      readString().flatMap { key =>
+        skipWs()
+        if (!consume(':')) None
+        else {
+          skipWs()
+          readValue().map(JsonField(key, s.substring(memberStart, pos), _))
+        }
+      }
+    }
+
+    def readObject(): Option[JsonObject] = {
+      skipWs()
+      if (!consume('{')) return None
+      skipWs()
+      if (!hasNext) return None
+      if (consume('}')) {
+        skipWs()
+        return if (!hasNext) Some(JsonObject(Nil)) else None
+      }
+
+      val fields = List.newBuilder[JsonField]
+      while (hasNext) {
+        readField() match {
+          case Some(field) => fields += field
+          case None        => return None
+        }
+        skipWs()
+        if (!hasNext) return Some(JsonObject(fields.result()))
+        if (consume('}')) {
+          skipWs()
+          return if (!hasNext) Some(JsonObject(fields.result())) else None
+        } else if (consume(',')) {
+          skipWs()
+        } else {
+          return None
+        }
+      }
+      None
+    }
   }
 
   private def isWs(c: Char): Boolean =
     c == ' ' || c == '\t' || c == '\r' || c == '\n'
 
-  private def skipWs(s: String, from: Int): Int = {
-    var i = from
-    while (i < s.length && isWs(s.charAt(i))) i += 1
-    i
-  }
-
-  private def scanStringEnd(s: String, openQuote: Int): Int = {
-    var i = openQuote + 1
-    while (i < s.length) {
-      val c = s.charAt(i)
-      if (c == '"') return i
-      i += (if (c == '\\') 2 else 1)
-    }
-    -1
-  }
-
-  private def skipValue(s: String, start: Int): Int = {
-    val first = s.charAt(start)
-    if (first == '"') {
-      val end = scanStringEnd(s, start)
-      if (end < 0) -1 else end + 1
-    } else if (first == '{' || first == '[') {
-      var depth = 0
-      var i = start
-      while (i < s.length) {
-        val c = s.charAt(i)
-        if (c == '"') {
-          val end = scanStringEnd(s, i)
-          if (end < 0) return -1
-          i = end + 1
-        } else if (c == '{' || c == '[') {
-          depth += 1
-          i += 1
-        } else if (c == '}' || c == ']') {
-          depth -= 1
-          i += 1
-          if (depth == 0) return i
-        } else {
-          i += 1
-        }
-      }
-      -1
-    } else {
-      var i = start
-      while (i < s.length) {
-        val c = s.charAt(i)
-        if (isWs(c) || c == ',' || c == '}' || c == ']') return if (i == start) -1 else i
-        i += 1
-      }
-      if (i == start) -1 else i
-    }
-  }
-
-  def parseObject(s: String): Option[List[Member]] = {
-    var i = skipWs(s, 0)
-    if (i >= s.length || s.charAt(i) != '{') return None
-    i = skipWs(s, i + 1)
-    if (i >= s.length) return None
-    if (s.charAt(i) == '}') return if (skipWs(s, i + 1) == s.length) Some(Nil) else None
-
-    val members = List.newBuilder[Member]
-    while (i < s.length) {
-      val memberStart = i
-      if (s.charAt(i) != '"') return None
-      val keyEnd = scanStringEnd(s, i)
-      if (keyEnd < 0) return None
-      val key = unescapeJson(s, i + 1, keyEnd)
-
-      i = skipWs(s, keyEnd + 1)
-      if (i >= s.length || s.charAt(i) != ':') return None
-
-      val valueStart = skipWs(s, i + 1)
-      if (valueStart >= s.length) return None
-      val valueEnd = skipValue(s, valueStart)
-      if (valueEnd < 0) return None
-
-      members += Member(key, memberStart, valueEnd, valueStart, valueEnd)
-
-      i = skipWs(s, valueEnd)
-      if (i >= s.length) return Some(members.result())
-      s.charAt(i) match {
-        case '}' =>
-          return if (skipWs(s, i + 1) == s.length) Some(members.result()) else None
-        case ',' =>
-          i = skipWs(s, i + 1)
-        case _ =>
-          return None
-      }
-    }
-    None
-  }
+  private def isDelimiter(c: Char): Boolean =
+    isWs(c) || c == ',' || c == '}' || c == ']'
 
   private def unescapeJson(s: String, start: Int, end: Int): String = {
     val firstSlash = s.indexOf('\\', start)
@@ -155,25 +209,4 @@ private[jwt] object JwtJsonScanner {
 
   private def isHexDigit(ch: Char): Boolean =
     (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')
-
-  def extractString(json: String, key: String): Option[String] =
-    parseObject(json).flatMap(_.find(_.key == key)).collect {
-      case m if m.isString(json) =>
-        unescapeJson(json, m.valueStart + 1, m.valueEnd - 1)
-    }
-
-  def extractLong(json: String, key: String): Option[Long] =
-    parseObject(json).flatMap(_.find(_.key == key)).flatMap { m =>
-      json.substring(m.valueStart, m.valueEnd).toLongOption
-    }
-
-  def filterObject(json: String)(drop: Member => Boolean): String =
-    parseObject(json) match {
-      case Some(members) =>
-        members
-          .filterNot(drop)
-          .map(m => json.substring(m.memberStart, m.memberEnd))
-          .mkString("{", ",", "}")
-      case None => json
-    }
 }

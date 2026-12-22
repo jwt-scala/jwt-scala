@@ -3,10 +3,28 @@ package pdi.jwt
 class JwtJsonScannerSpec extends munit.FunSuite {
 
   test("should parse empty and whitespace-padded objects") {
-    assertEquals(JwtJsonScanner.parseObject("{}"), Some(Nil))
-    assertEquals(JwtJsonScanner.parseObject(" \n\t { \r\n } \t "), Some(Nil))
+    assertEquals(JwtJsonScanner.parseObject("{}"), Some(JwtJsonScanner.JsonObject(Nil)))
+    assertEquals(
+      JwtJsonScanner.parseObject(" \n\t { \r\n } \t "),
+      Some(JwtJsonScanner.JsonObject(Nil))
+    )
     assertEquals(JwtJsonScanner.extractString("{}", "iss"), None)
     assertEquals(JwtJsonScanner.filterObject("{}")(_ => true), "{}")
+  }
+
+  test("should parse typed JsonValue variants") {
+    val json = """{"s":"hi","n":42,"f":3.14,"b":true,"o":{"k":1}}"""
+    val obj = JwtJsonScanner.parseObject(json).get
+    assertEquals(
+      obj.fields.map(f => f.key -> f.value),
+      List(
+        "s" -> JwtJsonScanner.JsonString("hi", "\"hi\""),
+        "n" -> JwtJsonScanner.JsonLong(42L, "42"),
+        "f" -> JwtJsonScanner.JsonOther("3.14"),
+        "b" -> JwtJsonScanner.JsonOther("true"),
+        "o" -> JwtJsonScanner.JsonOther("""{"k":1}""")
+      )
+    )
   }
 
   test("should extract strings and longs from top-level members") {

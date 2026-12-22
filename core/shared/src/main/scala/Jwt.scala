@@ -18,10 +18,10 @@ import scala.util.matching.Regex
 object Jwt extends Jwt(Clock.systemUTC) {
   def apply(clock: Clock) = new Jwt(clock)
 
-  private def isExtractedClaim(json: String, m: JwtJsonScanner.Member): Boolean = m.key match {
-    case "iss" | "sub" | "jti" => m.isString(json)
-    case "exp" | "nbf" | "iat" => m.isLong(json)
-    case _                     => false
+  private def isExtractedClaim(field: JwtJsonScanner.JsonField): Boolean = field match {
+    case JwtJsonScanner.JsonField("iss" | "sub" | "jti", _, _: JwtJsonScanner.JsonString) => true
+    case JwtJsonScanner.JsonField("exp" | "nbf" | "iat", _, _: JwtJsonScanner.JsonLong)   => true
+    case _                                                                                => false
   }
 }
 
@@ -66,7 +66,7 @@ class Jwt(override val clock: Clock) extends JwtCore[JwtHeader, JwtClaim] {
     regex.replaceFirstIn(json, "")
 
   protected def clearAll(json: String): String =
-    JwtJsonScanner.filterObject(json)(Jwt.isExtractedClaim(json, _))
+    JwtJsonScanner.filterObject(json)(Jwt.isExtractedClaim)
 
   protected def headerToJson(header: JwtHeader): String = header.toJson
   protected def claimToJson(claim: JwtClaim): String = claim.toJson
