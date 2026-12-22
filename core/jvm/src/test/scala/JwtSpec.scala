@@ -52,6 +52,88 @@ class JwtSpec extends munit.FunSuite with Fixture {
       case _            => fail("failed decoding token")
     }
   }
+
+  test("should decode URI-form registered claims") {
+    val payload =
+      """{"iss":"https://issuer.example.com","sub":"https://user.example.com","jti":"urn:example:token-id"}"""
+    Jwt.decode(validTimeJwt.encode(payload)) match {
+      case Success(jwt) =>
+        assertEquals(jwt.issuer, Option("https://issuer.example.com"))
+        assertEquals(jwt.subject, Option("https://user.example.com"))
+        assertEquals(jwt.jwtId, Option("urn:example:token-id"))
+        assertEquals(jwt.content, "{}")
+      case _ => fail("failed decoding token")
+    }
+  }
+
+  test("should decode escaped registered claims") {
+    val payload =
+      """{"iss":"https:\/\/issuer.example.com","sub":"say \"hi\"\n\t","jti":"a\\","foo":"bar"}"""
+    Jwt.decode(validTimeJwt.encode(payload)) match {
+      case Success(jwt) =>
+        assertEquals(jwt.issuer, Option("https://issuer.example.com"))
+        assertEquals(jwt.subject, Option("say \"hi\"\n\t"))
+        assertEquals(jwt.jwtId, Option("a\\"))
+        assertEquals(jwt.content, """{"foo":"bar"}""")
+      case _ => fail("failed decoding token")
+    }
+  }
+
+  test("should decode unicode escapes and long escaped registered claims") {
+    val escapedQuotes = "\\\"" * 200000
+    val payload =
+      "{\"iss\":\"" + escapedQuotes + "\",\"sub\":\"caf\\u00e9 \\uD83D\\uDE00\"}"
+    Jwt.decode(validTimeJwt.encode(payload)) match {
+      case Success(jwt) =>
+        assertEquals(jwt.issuer, Option("\"" * 200000))
+        assertEquals(jwt.subject, Option("caf\u00e9 \uD83D\uDE00"))
+        assertEquals(jwt.content, "{}")
+      case _ => fail("failed decoding token")
+    }
+  }
+
+  test("should only extract top-level registered claims and ignore nested objects") {
+    val payload =
+      s"""{"user":{"exp":1,"iss":"nested","meta":"}not-end"},"exp":$expiration,"iss":"https://issuer.example.com"}"""
+    validTimeJwt.decode(validTimeJwt.encode(payload)) match {
+      case Success(jwt) =>
+        assertEquals(jwt.issuer, Option("https://issuer.example.com"))
+        assertEquals(jwt.expiration, Option(expiration))
+        assertEquals(jwt.content, """{"user":{"exp":1,"iss":"nested","meta":"}not-end"}}""")
+      case _ => fail("failed decoding token")
+    }
+  }
+
+  test("should decode pretty-printed JSON and preserve tricky custom values") {
+    val payload =
+      "{\n\t\"iss\": \"https://issuer.example.com\",\n\t\"msg\": \"a, ,b,}\",\n\t\"sub\": \"user-1\"\n}"
+    Jwt.decode(validTimeJwt.encode(payload)) match {
+      case Success(jwt) =>
+        assertEquals(jwt.issuer, Option("https://issuer.example.com"))
+        assertEquals(jwt.subject, Option("user-1"))
+        assertEquals(jwt.content, """{"msg": "a, ,b,}"}""")
+      case _ => fail("failed decoding token")
+    }
+  }
+
+  test("should handle malformed JSON and wrong-typed claims without throwing") {
+    val wrongTyped = """{"iss":123,"sub":"ok"}"""
+    Jwt.decode(validTimeJwt.encode(wrongTyped)) match {
+      case Success(jwt) =>
+        assertEquals(jwt.issuer, None)
+        assertEquals(jwt.subject, Option("ok"))
+        assertEquals(jwt.content, """{"iss":123}""")
+      case _ => fail("failed decoding token")
+    }
+
+    val unterminated = """{"iss":"abc\"""
+    Jwt.decode(validTimeJwt.encode(unterminated)) match {
+      case Success(jwt) =>
+        assertEquals(jwt.issuer, None)
+        assertEquals(jwt.content, unterminated)
+      case _ => fail("failed decoding token")
+    }
+  }
   test("should encode Hmac") {
     data.foreach { d => battleTestEncode(d, secretKey, validTimeJwt) }
   }
