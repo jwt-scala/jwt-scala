@@ -107,8 +107,30 @@ val crossProjects = Seq(
 )
 val allProjects = crossProjects.flatMap(p => Seq(s"${p}JVM", s"${p}JS", s"${p}Native")) ++ projects
 
+val jsonJvmProjects = Seq(
+  "jsonCommonJVM",
+  "playJson",
+  "circeJVM",
+  "upickleJVM",
+  "json4sCommon",
+  "json4sNative",
+  "json4sJackson",
+  "argonaut",
+  "zioJson"
+)
+val jsProjects = crossProjects.map(p => s"${p}JS")
+val nativeProjects = crossProjects.map(p => s"${p}Native")
+
+def testAllCmd(projects: Seq[String]): String =
+  projects.map(p => s"$p/Test/testFull").mkString("all ", " ", "")
+
 addCommandAlias("publish-doc", "docs/makeSite; docs/ghpagesPushSite")
 
+addCommandAlias("test-core", "coreJVM/Test/testFull")
+addCommandAlias("test-json-jvm", testAllCmd(jsonJvmProjects))
+addCommandAlias("test-play", "playFramework/Test/testFull")
+addCommandAlias("test-js", testAllCmd(jsProjects))
+addCommandAlias("test-native", testAllCmd(nativeProjects))
 addCommandAlias("testAll", allProjects.map(p => p + "/Test/testFull").mkString(";", ";", ""))
 
 addCommandAlias("format", "all scalafmtAll scalafmtSbt")
@@ -126,7 +148,8 @@ lazy val docsMappingsAPIDir: SettingKey[String] =
 
 val noPublishSettings = Seq(
   publish / skip := true,
-  publishArtifact := false
+  publishArtifact := false,
+  mimaPreviousArtifacts := Set.empty
 )
 
 lazy val commonJsSettings = Seq(
