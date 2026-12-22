@@ -1,25 +1,25 @@
 import sbt.{given, *}
 
 object Versions {
-  val munit = "1.1.0"
+  val munit = "1.3.7"
+
+  val munitScalacheck = "1.3.1"
 
   val bouncyCastle = "1.87"
 
-  val guice = "4.2.3"
-
-  val scalaJavaTime = "2.6.0"
+  val scalaJavaTime = "2.7.0"
 
   val scalajsSecureRandom = "1.0.0"
 
-  val play = "3.0.9"
+  val play = "3.0.12"
 
-  val playJson = "3.0.5"
+  val playJson = "3.0.6"
 
   val json4s = "4.0.7"
 
-  val circe = "0.14.14"
+  val circe = "0.14.17"
 
-  val upickle = "4.4.0"
+  val upickle = "4.4.3"
 
   val zioJson = "1.0.0"
 
@@ -37,7 +37,6 @@ object Libs {
   val playJson = "org.playframework" %% "play-json" % Versions.playJson
   val playTest = "org.playframework" %% "play-test" % Versions.play % Test
   val playTestProvided = "org.playframework" %% "play-test" % Versions.play
-  val guice = "com.google.inject" % "guice" % Versions.guice % "test"
 
   val json4sCore = "org.json4s" %% "json4s-core" % Versions.json4s
   val json4sNative = "org.json4s" %% "json4s-native-core" % Versions.json4s
@@ -58,5 +57,5 @@ object Libs {
   val bouncyCastleTut = "org.bouncycastle" % "bcpkix-jdk18on" % Versions.bouncyCastle
 
   val munit = "org.scalameta" %% "munit" % Versions.munit % Test
-  val munitScalacheck = "org.scalameta" %% "munit-scalacheck" % Versions.munit % Test
+  val munitScalacheck = "org.scalameta" %% "munit-scalacheck" % Versions.munitScalacheck % Test
 }

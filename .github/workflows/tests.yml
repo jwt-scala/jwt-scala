@@ -10,14 +10,14 @@ env:
   SCALA213: 2.13.18
   SCALA3: 3.3.9
   COURSIER_MIRRORS: ${{ github.workspace }}/.github/coursier-mirror.properties
-  SBT_OPTS: -Dcoursier.parallel-download-count=2
+  SBT_OPTS: -Xmx4G -Dcoursier.parallel-download-count=2
 
 jobs:
   linting:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 17
@@ -28,8 +28,8 @@ jobs:
   docs-check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 17
@@ -40,8 +40,8 @@ jobs:
   mima:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 17
@@ -53,8 +53,8 @@ jobs:
     runs-on: ubuntu-latest
     name: Tests ${{ matrix.group }} (${{ matrix.scala }})
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 17
