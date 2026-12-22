@@ -3,55 +3,206 @@ package pdi.jwt
 import java.time.Clock
 import scala.util.matching.Regex
 
-/** Test implementation of [[JwtCore]] using only Strings. Most of the time, you should use a lib
-  * implementing JSON and shouldn't be using this object. But just in case you need pure Scala
-  * support, here it is.
+/** Lightweight implementation of [[JwtCore]] using only Strings. Most of the time, you should use a
+  * lib implementing JSON rather than this object. But just in case you need pure Scala support with
+  * no JSON dependency, here it is.
   *
   * To see a full list of samples, check the
   * [[https://jwt-scala.github.io/jwt-scala/jwt-core-jwt.html online documentation]].
   *
-  * '''Warning''': since there is no JSON support in Scala, this object doesn't have any way to
-  * parse a JSON string as an AST, so it only uses regex with all the limitations it implies. Try
-  * not to use keys like `exp` and `nbf` in sub-objects of the claim. For example, if you try to use
-  * the following claim: `{"user":{"exp":1},"exp":1300819380}`, it should be correct but it will
-  * fail because the regex extracting the expiration will return `1` instead of `1300819380`. Sorry
-  * about that.
+  * '''Note''': this object uses a minimal top-level JSON object scanner to extract registered
+  * claims (`alg`, `iss`, `sub`, `exp`, `nbf`, `iat`, `jti`) without parsing the full payload into a
+  * JSON AST. For full JSON support (including `aud` and typed custom claims), use one of the
+  * JSON-backed modules.
   */
 object Jwt extends Jwt(Clock.systemUTC) {
   def apply(clock: Clock) = new Jwt(clock)
+
+  final private case class JsonMember(
+      key: String,
+      memberStart: Int,
+      memberEnd: Int,
+      valueStart: Int,
+      valueEnd: Int
+  )
+
+  private def isWs(c: Char): Boolean =
+    c == ' ' || c == '\t' || c == '\r' || c == '\n'
+
+  private def skipWs(s: String, from: Int): Int = {
+    var i = from
+    while (i < s.length && isWs(s.charAt(i))) i += 1
+    i
+  }
+
+  private def scanStringEnd(s: String, openQuote: Int): Int = {
+    var i = openQuote + 1
+    while (i < s.length) {
+      val c = s.charAt(i)
+      if (c == '"') return i
+      i += (if (c == '\\') 2 else 1)
+    }
+    -1
+  }
+
+  private def skipValue(s: String, start: Int): Int = {
+    val first = s.charAt(start)
+    if (first == '"') {
+      val end = scanStringEnd(s, start)
+      if (end < 0) -1 else end + 1
+    } else if (first == '{' || first == '[') {
+      var depth = 0
+      var i = start
+      while (i < s.length) {
+        val c = s.charAt(i)
+        if (c == '"') {
+          val end = scanStringEnd(s, i)
+          if (end < 0) return -1
+          i = end + 1
+        } else if (c == '{' || c == '[') {
+          depth += 1
+          i += 1
+        } else if (c == '}' || c == ']') {
+          depth -= 1
+          i += 1
+          if (depth == 0) return i
+        } else {
+          i += 1
+        }
+      }
+      -1
+    } else {
+      var i = start
+      while (i < s.length) {
+        val c = s.charAt(i)
+        if (isWs(c) || c == ',' || c == '}' || c == ']') return if (i == start) -1 else i
+        i += 1
+      }
+      if (i == start) -1 else i
+    }
+  }
+
+  private def parseObject(s: String): Option[List[JsonMember]] = {
+    var i = skipWs(s, 0)
+    if (i >= s.length || s.charAt(i) != '{') return None
+    i = skipWs(s, i + 1)
+    if (i >= s.length) return None
+    if (s.charAt(i) == '}') return if (skipWs(s, i + 1) == s.length) Some(Nil) else None
+
+    val members = List.newBuilder[JsonMember]
+    while (i < s.length) {
+      val memberStart = i
+      if (s.charAt(i) != '"') return None
+      val keyEnd = scanStringEnd(s, i)
+      if (keyEnd < 0) return None
+      val key = unescapeJson(s, i + 1, keyEnd)
+
+      i = skipWs(s, keyEnd + 1)
+      if (i >= s.length || s.charAt(i) != ':') return None
+
+      val valueStart = skipWs(s, i + 1)
+      if (valueStart >= s.length) return None
+      val valueEnd = skipValue(s, valueStart)
+      if (valueEnd < 0) return None
+
+      members += JsonMember(key, memberStart, valueEnd, valueStart, valueEnd)
+
+      i = skipWs(s, valueEnd)
+      if (i >= s.length) return Some(members.result())
+      s.charAt(i) match {
+        case '}' =>
+          return if (skipWs(s, i + 1) == s.length) Some(members.result()) else None
+        case ',' =>
+          i = skipWs(s, i + 1)
+        case _ =>
+          return None
+      }
+    }
+    None
+  }
+
+  private def unescapeJson(s: String, start: Int, end: Int): String = {
+    val firstSlash = s.indexOf('\\', start)
+    if (firstSlash < 0 || firstSlash >= end) return s.substring(start, end)
+
+    val builder = new java.lang.StringBuilder(end - start)
+    builder.append(s, start, firstSlash)
+    var i = firstSlash
+    while (i < end) {
+      val c = s.charAt(i)
+      if (c != '\\' || i + 1 >= end) {
+        builder.append(c)
+        i += 1
+      } else if (s.charAt(i + 1) == 'u' && i + 6 <= end && isHex4(s, i + 2)) {
+        builder.append(Integer.parseInt(s.substring(i + 2, i + 6), 16).toChar)
+        i += 6
+      } else {
+        val escaped = s.charAt(i + 1) match {
+          case 'b'   => '\b'
+          case 'f'   => '\f'
+          case 'n'   => '\n'
+          case 'r'   => '\r'
+          case 't'   => '\t'
+          case other => other
+        }
+        builder.append(escaped)
+        i += 2
+      }
+    }
+    builder.toString
+  }
+
+  private def isHex4(s: String, start: Int): Boolean =
+    isHexDigit(s.charAt(start)) &&
+      isHexDigit(s.charAt(start + 1)) &&
+      isHexDigit(s.charAt(start + 2)) &&
+      isHexDigit(s.charAt(start + 3))
+
+  private def isHexDigit(ch: Char): Boolean =
+    (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')
+
+  private def extractString(json: String, key: String): Option[String] =
+    parseObject(json).flatMap(_.find(_.key == key)).collect {
+      case m if json.charAt(m.valueStart) == '"' =>
+        unescapeJson(json, m.valueStart + 1, m.valueEnd - 1)
+    }
+
+  private def extractLong(json: String, key: String): Option[Long] =
+    parseObject(json).flatMap(_.find(_.key == key)).flatMap { m =>
+      json.substring(m.valueStart, m.valueEnd).toLongOption
+    }
+
+  private def isExtractedClaim(json: String, m: JsonMember): Boolean = m.key match {
+    case "iss" | "sub" | "jti" => json.charAt(m.valueStart) == '"'
+    case "exp" | "nbf" | "iat" => json.substring(m.valueStart, m.valueEnd).toLongOption.isDefined
+    case _                     => false
+  }
 }
 
 class Jwt(override val clock: Clock) extends JwtCore[JwtHeader, JwtClaim] {
-  private val extractAlgorithmRegex = "\"alg\" *: *\"([a-zA-Z0-9-]+)\"".r
   protected def extractAlgorithm(header: String): Option[JwtAlgorithm] =
-    (extractAlgorithmRegex.findFirstMatchIn(header)).map(_.group(1)).flatMap {
-      case "none"       => None
+    Jwt.extractString(header, "alg").flatMap {
+      case "" | "none"  => None
       case name: String => Some(JwtAlgorithm.fromString(name))
     }
 
-  private val extractIssuerRegex = "\"iss\" *: *\"([\\-a-zA-Z0-9_]*)\"".r
   protected def extractIssuer(claim: String): Option[String] =
-    (extractIssuerRegex.findFirstMatchIn(claim)).map(_.group(1))
+    Jwt.extractString(claim, "iss")
 
-  private val extractSubjectRegex = "\"sub\" *: *\"([\\-a-zA-Z0-9_]*)\"".r
   protected def extractSubject(claim: String): Option[String] =
-    (extractSubjectRegex.findFirstMatchIn(claim)).map(_.group(1))
+    Jwt.extractString(claim, "sub")
 
-  private val extractExpirationRegex = "\"exp\" *: *([0-9]+)".r
   protected def extractExpiration(claim: String): Option[Long] =
-    (extractExpirationRegex.findFirstMatchIn(claim)).map(_.group(1)).map(_.toLong)
+    Jwt.extractLong(claim, "exp")
 
-  private val extractNotBeforeRegex = "\"nbf\" *: *([0-9]+)".r
   protected def extractNotBefore(claim: String): Option[Long] =
-    (extractNotBeforeRegex.findFirstMatchIn(claim)).map(_.group(1)).map(_.toLong)
+    Jwt.extractLong(claim, "nbf")
 
-  private val extractIssuedAtRegex = "\"iat\" *: *([0-9]+)".r
   protected def extractIssuedAt(claim: String): Option[Long] =
-    (extractIssuedAtRegex.findFirstMatchIn(claim)).map(_.group(1)).map(_.toLong)
+    Jwt.extractLong(claim, "iat")
 
-  private val extractJwtIdRegex = "\"jti\" *: *\"([\\-a-zA-Z0-9_]*)\"".r
   protected def extractJwtId(claim: String): Option[String] =
-    (extractJwtIdRegex.findFirstMatchIn(claim)).map(_.group(1))
+    Jwt.extractString(claim, "jti")
 
   private val clearStartRegex = "\\{ *,".r
   protected def clearStart(json: String): String =
@@ -68,18 +219,15 @@ class Jwt(override val clock: Clock) extends JwtCore[JwtHeader, JwtClaim] {
   protected def clearRegex(json: String, regex: Regex): String =
     regex.replaceFirstIn(json, "")
 
-  protected def clearAll(json: String): String = {
-    val dirtyJson = List(
-      extractIssuerRegex,
-      extractSubjectRegex,
-      extractExpirationRegex,
-      extractNotBeforeRegex,
-      extractIssuedAtRegex,
-      extractJwtIdRegex
-    ).foldLeft(json)(clearRegex)
-
-    clearStart(clearEnd(clearMiddle(dirtyJson)))
-  }
+  protected def clearAll(json: String): String =
+    Jwt.parseObject(json) match {
+      case Some(members) =>
+        members
+          .filterNot(m => Jwt.isExtractedClaim(json, m))
+          .map(m => json.substring(m.memberStart, m.memberEnd))
+          .mkString("{", ",", "}")
+      case None => json
+    }
 
   protected def headerToJson(header: JwtHeader): String = header.toJson
   protected def claimToJson(claim: JwtClaim): String = claim.toJson
