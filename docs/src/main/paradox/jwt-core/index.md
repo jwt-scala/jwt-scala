@@ -58,7 +58,7 @@ Jwt.encode(JwtHeader(JwtAlgorithm.HS256), JwtClaim("""{"user":1}"""), "key")
 
 ### Decoding
 
-In JWT Scala, espcially when using raw strings which are not typesafe at all, there are a lot of possible errors. This is why nearly all `decode` functions will return a `Try` rather than directly the expected result. In case of failure, the wrapped exception should tell you what went wrong.
+In JWT Scala, especially when using raw strings which are not typesafe at all, there are a lot of possible errors. This is why nearly all `decode` functions will return a `Try` rather than directly the expected result. In case of failure, the wrapped exception should tell you what went wrong.
 
 Take note that nearly all decoding methods (including those from helper libs) support either a `String` key, or a `PrivateKey` with a Hmac algorithm or a `PublicKey` with a RSA or ECDSA algorithm.
 
@@ -123,7 +123,7 @@ Jwt.isValid("a.b.c")
 
 ### Using a custom clock
 
-For testing, it can sometimes be useful to use a fake clock that will always return a fixed time. It can be done by instanciating
+For testing, it can sometimes be useful to use a fake clock that will always return a fixed time. It can be done by instantiating
 `Jwt` instead of using the object (based on the system clock):
 
 ```scala mdoc
